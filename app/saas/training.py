@@ -323,10 +323,9 @@ class TrainingEngine:
                     )
                 # The provider agent must declare and reference one of these variables. Never send an
                 # undeclared alias: Sarvam rejects the whole outbound request with HTTP 422.
-                if "trainee_training_context" in schema_names:
-                    variables["trainee_training_context"] = context
-                if "user_training_context" in schema_names:
-                    variables["user_training_context"] = context
+                # Send the context in exactly one variable (detail_note by default). The local schema may
+                # still list trainee_training_context/user_training_context even when the Sarvam app
+                # does not declare them, and sending those aliases makes Sarvam reject the call.
                 if configured_context_variable in schema_names:
                     variables[configured_context_variable] = context
                 # Owner-configured mapping supports older provider registrations whose local schema is
