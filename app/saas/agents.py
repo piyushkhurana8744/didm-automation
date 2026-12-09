@@ -752,7 +752,7 @@ def build_agents_router() -> APIRouter:
     def get_sarvam_context_variable(ctx: OrgContext = Depends(org_access("org.view"))):
         training = (ctx.org.settings or {}).get("training") or {}
         name = str(training.get("sarvam_context_variable") or "")
-        return {"name": "lead_note" if name == "trainee_training_context" else name}
+        return {"name": name}
 
     @r.put("/training/sarvam-context-variable")
     def set_sarvam_context_variable(body: SarvamNameVariableIn, request: Request,

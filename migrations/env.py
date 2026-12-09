@@ -3,7 +3,7 @@ import os
 
 from alembic import context
 
-from app.db import Base, make_engine
+from app.db import Base
 from app.saas import models  # noqa: F401  (registers the SaaS tables on Base.metadata)
 
 config = context.config
@@ -28,11 +28,21 @@ def run_online():
         with context.begin_transaction():
             context.run_migrations()
         return
-    engine = make_engine(_url())
-    with engine.begin() as conn:
-        context.configure(connection=conn, target_metadata=target_metadata, render_as_batch=True, compare_type=True)
-        with context.begin_transaction():
-            context.run_migrations()
+    from app.migrate import operator_engine
+    from sqlalchemy import text
+    engine, owner_role = operator_engine(_url())
+    try:
+        with engine.begin() as conn:
+            if owner_role:
+                conn.execute(text("SET LOCAL ROLE didm_automation_owner"))
+            if conn.dialect.name == "postgresql":
+                from app.migrate import MIGRATION_LOCK
+                conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": MIGRATION_LOCK})
+            context.configure(connection=conn, target_metadata=target_metadata, render_as_batch=True, compare_type=True)
+            with context.begin_transaction():
+                context.run_migrations()
+    finally:
+        engine.dispose()
 
 
 if context.is_offline_mode():

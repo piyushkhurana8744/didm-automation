@@ -1,0 +1,10 @@
+{
+  "base_revision": "998cf65344d86286064b6e5431a6e1db3ffaeefb",
+  "changed_files": [
+    "app/db.py",
+    "requirements.txt",
+    "app/postgresql_ca.py"
+  ],
+  "artifact_path": "/var/folders/pb/nt_jvswx5wx4q15875mjh7xm0000gn/T/didm-vercel-ca-xwk8oszh/production",
+  "artifact_sha256": "641f7c2ccdf9613aff2005ca11ffdbbe5abff1fbc09017e10fe432245791501c"
+}

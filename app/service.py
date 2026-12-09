@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
-from .db import (Alert, Batch, CallAttempt, SessionLocal, WhatsAppClaim, WhatsAppMessage, get_flag, set_flag,
+from .db import (Alert, Batch, CallAttempt, SessionLocal, Setting, WhatsAppClaim, WhatsAppMessage, get_flag, set_flag,
                  utcnow)
 from .leads import BLOCK_OUTCOMES, Lead, digits_only, pick_next, to_e164
 from .integrations import CallTarget
@@ -224,11 +224,11 @@ class Automation:
                 started += 1
 
     def _in_flight(self, session) -> int:
-        return session.scalar(select(func.count(CallAttempt.id)).where(CallAttempt.state == "calling")) or 0
+        return session.scalar(select(func.count(CallAttempt.id)).where(CallAttempt.state.in_(("calling", "uncertain")))) or 0
 
     def _busy(self, session):
         rows = session.execute(select(CallAttempt.sheet_row, CallAttempt.phone)
-                               .where(CallAttempt.state == "calling")).all()
+                               .where(CallAttempt.state.in_(("calling", "uncertain")))).all()
         return {r for r, _ in rows}, {p for _, p in rows}
 
     def _dial(self, session, batch: Batch, lead: Lead) -> bool:
@@ -256,10 +256,9 @@ class Automation:
             return False
         variables = {
             "lead_name": lead.name,
-            "course_interest": lead.course or "digital marketing course",
-            "lead_source": lead.source or "our website",
-            "lead_city": lead.city,
-            "lead_note": lead.note,
+            # Only the call-start inputs the Sarvam agents declare: lead_name, course_name, detail_note.
+            "course_name": lead.course or "digital marketing course",
+            "detail_note": lead.note or "",
         }
         metadata = {"src": "didm-app", "row": str(lead.row), "call_id": str(call.id)}
         if dry_run:
@@ -267,16 +266,23 @@ class Automation:
         else:
             target = (CallTarget(batch.provider_app_id, batch.provider_app_version, batch.connection_id,
                                  batch.agent_phone) if batch.provider_app_id else None)
-            result = (self.sarvam.start_call(phone, variables, metadata, target=target) if target
-                      else self.sarvam.start_call(phone, variables, metadata))
+            from .worker_runtime import before_external
+            before_external()
+            try:
+                result = (self.sarvam.start_call(phone, variables, metadata, target=target) if target
+                          else self.sarvam.start_call(phone, variables, metadata))
+            except Exception:
+                result = {"ok": False, "status_code": None, "attempt_id": None,
+                          "error": "acceptance unknown; reconciliation required"}
         call.attempt_id = result["attempt_id"]
         if not result["ok"]:
-            call.state, call.error, call.finished_at = "start_failed", result["error"], utcnow()
+            ambiguous = result["status_code"] is None or result["status_code"] >= 500 or 200 <= result["status_code"] < 300
+            call.state, call.error, call.finished_at = ("uncertain" if ambiguous else "start_failed"), result["error"], utcnow()
         session.commit()
         self._safe_sheet(session, lead.row, {
             "status": f"HTTP {result['status_code']}" if result["status_code"] else "HTTP error",
             "attempt_id": result["attempt_id"] or "",
-            **({"status": "Done: start_failed", "summary": result["error"] or ""} if not result["ok"] else {}),
+            **({"status": "Quarantined: acceptance unknown" if call.state == "uncertain" else "Done: start_failed", "summary": result["error"] or ""} if not result["ok"] else {}),
         })
         if not result["ok"]:
             self.alert(session, "error", f"Row {lead.row} ({lead.name}): Sarvam did not start the call. {result['error']}")
@@ -367,10 +373,10 @@ class Automation:
 
     # ---------- WhatsApp send claims ----------
     def _claim_whatsapp(self, session, phone: str, kind: str) -> bool:
-        """Reserves the right to send one message kind to one number. Returns False if someone else has it.
+        """One durable operation per (phone, kind); never reclaim a possible send.
 
-        A failed send can be claimed again. A send stuck in "sending" for 10 minutes (the worker died)
-        can be claimed again too, which in that rare case may repeat one message.
+        Legacy failed rows are ambiguous: old code marked transport failures failed.
+        Neither those rows nor expired sending rows authorize another request.
         """
         try:
             session.add(WhatsAppClaim(phone=phone, kind=kind, state="sending", updated_at=utcnow()))
@@ -378,18 +384,114 @@ class Automation:
             return True
         except IntegrityError:
             session.rollback()
-        stale = utcnow() - timedelta(minutes=10)
-        n = session.execute(update(WhatsAppClaim).where(
+        existing = session.scalars(select(WhatsAppClaim).where(
+            WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind)).one()
+        if existing.state == "failed" and session.get(Setting, f"wa:{existing.id}:evidence"):
+            return False  # Explicitly reconciled rejection remains terminal.
+        session.execute(update(WhatsAppClaim).where(
             WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind,
-            (WhatsAppClaim.state == "failed") | ((WhatsAppClaim.state == "sending") & (WhatsAppClaim.updated_at < stale))
-        ).values(state="sending", updated_at=utcnow())).rowcount
+            (WhatsAppClaim.state == "failed") | ((WhatsAppClaim.state == "sending") &
+                (WhatsAppClaim.updated_at < utcnow() - timedelta(minutes=10)))
+        ).values(state="uncertain", updated_at=utcnow()))
         session.commit()
-        return n == 1
+        return False
 
     def _finish_claim(self, session, phone: str, kind: str, ok: bool):
-        session.execute(update(WhatsAppClaim).where(WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind)
-                        .values(state="sent" if ok else "failed", updated_at=utcnow()))
+        # Sending has no automatic successor. CAS prevents a late response from
+        # overriding an explicit reconciliation or a quarantine decision.
+        session.execute(update(WhatsAppClaim).where(
+            WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind,
+            WhatsAppClaim.state == "sending"
+        ).values(state="sent" if ok else "uncertain", updated_at=utcnow()))
         session.commit()
+
+    def dispatch_whatsapp(self, session, phone, kind, *, template, sheet_row=None, dry_run=False, **params):
+        """Single provider invocation after a committed claim; no idempotency assumed."""
+        if not self.s.whatsapp_enabled:
+            return {"ok": False, "status_code": None, "error": "WhatsApp disabled",
+                    "operation_id": None, "dispatch": "disabled"}
+        if not kind or len(kind) > 100 or not template or len(template) > 100:
+            raise ValueError("Invalid durable WhatsApp operation identity/template")
+        if not self._claim_whatsapp(session, phone, kind):
+            claim = session.scalars(select(WhatsAppClaim).where(
+                WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind)).one()
+            return {"ok": claim.state == "sent", "status_code": None, "error": None,
+                    "operation_id": claim.id, "dispatch": "duplicate" if claim.state == "sent" else "quarantined"}
+        claim = session.scalars(select(WhatsAppClaim).where(
+            WhatsAppClaim.phone == phone, WhatsAppClaim.kind == kind)).one()
+        operation_id = claim.id
+        # Existing bounded durable settings retain recovery metadata, without new
+        # columns. Never send an invented idempotency header to the provider.
+        session.add(Setting(key=f"wa:{operation_id}:template", value=template[:200]))
+        session.commit()
+        try:
+            from .worker_runtime import before_external
+            before_external()
+            res = ({"ok": True, "status_code": 200, "error": None} if dry_run else
+                   self.veblika.send_template(digits_only(phone), template=template, **params))
+        except Exception:
+            # Unknown acceptance, including shutdown after the committed claim.
+            # If this write fails, the original sending row still blocks dispatch.
+            session.rollback()
+            self._finish_claim(session, phone, kind, False)
+            return {"ok": False, "status_code": None, "error": "acceptance unknown",
+                    "operation_id": operation_id, "dispatch": "quarantined"}
+        reference = res.get("provider_reference")
+        if reference:
+            # Adapters return bounded opaque correlations, not delivery proof.
+            if len(str(reference)) > 200:
+                raise ValueError("Provider correlation exceeds durable field bound; reconcile manually")
+            session.add(Setting(key=f"wa:{operation_id}:provider", value=str(reference)))
+        request_reference = res.get("provider_request_reference")
+        if request_reference:
+            session.add(Setting(key=f"wa:{operation_id}:request", value=request_reference))
+        session.add(WhatsAppMessage(sheet_row=sheet_row, phone=phone, template=template,
+            http_status=res["status_code"], error=res.get("error"), dry_run=dry_run))
+        # Message and claim outcome are committed together. On DB failure the
+        # previous sending row persists, so a callback/restart cannot resend.
+        finalized = session.execute(update(WhatsAppClaim).where(WhatsAppClaim.id == operation_id,
+            WhatsAppClaim.state == "sending").values(
+                state="sent" if res["ok"] else "uncertain", updated_at=utcnow())).rowcount
+        session.commit()
+        return {**res, "operation_id": operation_id,
+                "dispatch": "sent" if res["ok"] and finalized == 1 else "quarantined"}
+
+    def reconcile_whatsapp(self, operation_id: int, *, outcome: str, evidence_reference: str,
+                           provider_reference: str | None = None) -> bool:
+        """Trusted operator-only reconciliation; no unauthenticated callback API.
+
+        Evidence must independently identify this exact operation. A phone/time
+        guess is insufficient. Confirmed rejection is terminal, never auto-retried.
+        Veblika status/idempotency contracts are unverified, so no lookup invented.
+        """
+        if outcome not in {"accepted", "rejected", "unresolved"} or not evidence_reference or len(evidence_reference)>200:
+            raise ValueError("Exact operation evidence and a supported outcome are required")
+        if provider_reference is not None and (not provider_reference or len(provider_reference)>200):
+            raise ValueError("Invalid provider correlation reference")
+        target = {"accepted": "sent", "rejected": "failed", "unresolved": "uncertain"}[outcome]
+        with SessionLocal() as session:
+            claim = session.scalars(select(WhatsAppClaim).where(WhatsAppClaim.id == operation_id).with_for_update()).one()
+            known = session.get(Setting, f"wa:{operation_id}:provider")
+            if known and provider_reference != known.value:
+                raise ValueError("Provider correlation does not match")
+            evidence = session.get(Setting, f"wa:{operation_id}:evidence")
+            if claim.state == "sent" or (claim.state == "failed" and evidence is not None):
+                return claim.state == target  # duplicate evidence is idempotent; conflicts denied
+            n = session.execute(update(WhatsAppClaim).where(WhatsAppClaim.id == operation_id,
+                WhatsAppClaim.state == claim.state).values(state=target, updated_at=utcnow())).rowcount
+            if n != 1:
+                session.rollback()
+                return False
+            if provider_reference and known is None:
+                session.add(Setting(key=f"wa:{operation_id}:provider", value=provider_reference))
+            key = f"wa:{operation_id}:evidence"
+            record = session.get(Setting, key)
+            if record:
+                record.value = evidence_reference
+            else:
+                session.add(Setting(key=key, value=evidence_reference))
+            session.commit()
+            return True
 
     def _whatsapp_followup(self, session, row: int, outcome: str, dry_run: bool | None = None) -> str:
         dry_run = self.s.dry_run if dry_run is None else dry_run
@@ -411,20 +513,16 @@ class Automation:
             return "skipped: bad phone"
         already = session.scalar(select(func.count(WhatsAppMessage.id)).where(
             WhatsAppMessage.phone == e164, WhatsAppMessage.http_status == 200)) or 0
-        if already or not self._claim_whatsapp(session, e164, "followup"):
+        if already:
             return "skipped: already sent to this number"
-        if dry_run:
-            res = {"ok": True, "status_code": 200, "error": None}
-        else:
-            try:
-                res = self.veblika.send_template(digits_only(e164))
-            except Exception:
-                self._finish_claim(session, e164, "followup", False)
-                raise
-        session.add(WhatsAppMessage(sheet_row=row, phone=e164, template=self.s.veblika_template,
-                                    http_status=res["status_code"], error=res["error"], dry_run=dry_run))
-        session.commit()
-        self._finish_claim(session, e164, "followup", res["ok"])
+        res = self.dispatch_whatsapp(session, e164, "followup", template=self.s.veblika_template,
+                                     sheet_row=row, dry_run=dry_run)
+        if res["dispatch"] == "duplicate":
+            return "skipped: already sent to this number"
+        if res["dispatch"] == "quarantined":
+            self._safe_sheet(session, row, {"followup": "WhatsApp quarantined: reconciliation required"})
+            self.alert(session, "warn", "WhatsApp acceptance unresolved; operation quarantined")
+            return "quarantined: reconciliation required"
         stamp = self.now_local().strftime("%Y-%m-%d %H:%M")
         note = f"WA {self.s.veblika_template} {stamp} HTTP {res['status_code']}" + ("" if res["ok"] else f" {res['error']}")
         self._safe_sheet(session, row, {"followup": note})
@@ -440,6 +538,8 @@ class Automation:
         Safe to run in parallel: the unique (phone, template) claim lets only one worker send.
         """
         s = self.s
+        if not s.whatsapp_enabled:
+            return {"ok": True, "whatsapp": "disabled"}
         if payload.get("next_action_status"):
             return {"ok": True, "whatsapp": "skipped: call will be retried"}
         e164 = to_e164(payload.get("user_phone_number") or "")
@@ -459,41 +559,32 @@ class Automation:
                                             http_status=200, error=None, dry_run=True))
                 session.commit()
                 return {"ok": True, "whatsapp": "test mode"}
-            if not self._claim_whatsapp(session, e164, s.event_template):
-                return {"ok": True, "whatsapp": "skipped: already sent to this number"}
             extra = None
             if s.event_name_param:
                 agent_vars = payload.get("final_agent_variables") or {}
                 name = str(agent_vars.get("lead_name") or "").strip() or "Trainee"
                 extra = {s.event_name_param: name}
-            try:
-                res = self.veblika.send_template(digits_only(e164), template=s.event_template,
-                                                 language=s.event_language,
-                                                 header_image_url=s.event_header_image_url,
-                                                 extra_params=extra)
-            except Exception:
-                self._finish_claim(session, e164, s.event_template, False)
-                raise
-            session.add(WhatsAppMessage(sheet_row=None, phone=e164, template=s.event_template,
-                                        http_status=res["status_code"], error=res["error"], dry_run=False))
-            session.commit()
-            self._finish_claim(session, e164, s.event_template, res["ok"])
-            if not res["ok"]:
-                self.alert(session, "error", f"Event WhatsApp to {e164} failed. {res['error']}")
-                return {"ok": False, "whatsapp": "error", "retryable": True}
+            res = self.dispatch_whatsapp(session, e164, s.event_template, template=s.event_template,
+                                         language=s.event_language, header_image_url=s.event_header_image_url,
+                                         extra_params=extra)
+            if res["dispatch"] == "duplicate":
+                return {"ok": True, "whatsapp": "skipped: already sent to this number"}
+            if res["dispatch"] == "quarantined":
+                return {"ok": False, "whatsapp": "quarantined: reconciliation required",
+                        "operation_id": res["operation_id"], "retryable": False}
         return {"ok": True, "whatsapp": "sent"}
 
     # ---------- watchdog ----------
     def check_stuck_calls(self) -> int:
-        """Calls with no result after STUCK_CALL_MINUTES are closed so the queue keeps moving."""
+        """Missing results quarantine the operation; only provider evidence can resolve it."""
         cutoff = utcnow() - timedelta(minutes=self.s.stuck_call_minutes)
         n = 0
         with self._lock, SessionLocal() as session:
             for call in session.scalars(select(CallAttempt).where(
                     CallAttempt.state == "calling", CallAttempt.started_at < cutoff)):
-                call.state, call.finished_at, call.error = "stuck", utcnow(), "no result from Sarvam"
+                call.state, call.finished_at, call.error = "uncertain", utcnow(), "no result from Sarvam; reconciliation required"
                 session.commit()
-                self._safe_sheet(session, call.sheet_row, {"status": "Done: no_result"})
+                self._safe_sheet(session, call.sheet_row, {"status": "Quarantined: missing provider result"})
                 self.alert(session, "warn", f"Row {call.sheet_row}: no call result after {self.s.stuck_call_minutes} minutes.")
                 n += 1
         if n:

@@ -1,0 +1,21 @@
+{
+  "status": "PASSED",
+  "created_at_utc": "2026-12-03T11:18:24.710487+00:00",
+  "source_version": 180007,
+  "source_connection": "direct Neon endpoint verified; read-only; verify-full; certifi; channel binding required; SCRAM",
+  "archive": "/Users/piyushkhurana/.didm-migration-backups/neon-precutover-20261203T111824Z.dump.aesgcm",
+  "key_file": "/Users/piyushkhurana/.didm-migration-backup-keys/20261203T111824Z.key",
+  "encrypted_size_bytes": 830461,
+  "plaintext_archive_sha256": "84eda0ac92b601134a6a07ec7ebb357ecdc2e76de82988b208f123b190a923dd",
+  "encrypted_archive_sha256": "a846d89016f19cc0db62a7a9f3bad4ff7c3de664ed2af9fc99821896f64d3141",
+  "table_data_entries": 60,
+  "full_archive_decompression": "PASSED",
+  "aes256_gcm_authentication": "PASSED",
+  "decrypt_checksum_equality": "PASSED",
+  "pg_dump_version": "19.0",
+  "pg_restore_version": "19.0",
+  "database_restore_executed": false,
+  "source_write_freeze_verified": false,
+  "scheduled_retention_verified": false,
+  "no_database_mutations": true
+}

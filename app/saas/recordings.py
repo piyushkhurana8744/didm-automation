@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal, utcnow
+from ..worker_runtime import before_external
 from .intelligence import JobGiveUp, JobRetry
 from .models import TrainingOrgLimits, TrainingOrgSettings, TrainingRecording, TrainingSession
 
@@ -189,6 +190,7 @@ class RecordingService:
             store = self.store if self.store is not None and self.store.name == provider_name else self.stores.get(provider_name or "")
             if store is None:
                 raise JobRetry("store_not_configured", provider_name or "disabled")
+            before_external()
             url = self.source.fetch_url(sess, job_input)  # may raise JobRetry
             if url is None:
                 rec.status, rec.status_reason, rec.updated_at = "unavailable", "The provider has no recording.", utcnow()
@@ -198,6 +200,7 @@ class RecordingService:
                 rec.status, rec.status_reason, rec.updated_at = "failed", "The provider URL was not trusted.", utcnow()
                 db.commit()
                 raise JobGiveUp("untrusted_url")
+            before_external()
             data, content_type = self.source.download(url, MAX_RECORDING_BYTES)
             if not data:
                 rec.status, rec.status_reason, rec.updated_at = "unavailable", "The provider has no recording.", utcnow()
@@ -218,6 +221,7 @@ class RecordingService:
                 raise JobGiveUp("bad_size")
             key = f"training/{sess.organization_id}/{sess.id}/{hashlib.sha256(data).hexdigest()[:16]}"
             try:
+                before_external()
                 metadata = store.upload_recording(key, data, content_type)
             except Exception as exc:
                 if getattr(exc, "retryable", True) is False:

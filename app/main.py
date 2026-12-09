@@ -1,8 +1,9 @@
 """Web app: admin controls, Sarvam webhook, dashboard and scheduled jobs."""
 import html
+import hashlib
 import hmac
 import logging
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -48,10 +49,21 @@ def build_automation(s: Settings, sheet=None, sarvam=None, veblika=None, mailer=
     return Automation(s, sheet, sarvam or Sarvam(s), veblika or Veblika(s), mailer or Mailer(s), clock=clock)
 
 
-def create_app(s: Settings | None = None, automation: Automation | None = None, start_scheduler: bool = True) -> FastAPI:
+def create_app(s: Settings | None = None, automation: Automation | None = None, start_scheduler: bool = True,
+               defer_database: bool = False) -> FastAPI:
     s = s or default_settings
     install_log_redaction()
-    init_db(s.database_url, migrate=s.migrate_on_start)
+    from .db_runtime import (DatabaseConfigurationError, DatabaseUnavailable, MaintenanceActive,
+                             check_traffic)
+    from .worker_runtime import AutomationFence, WorkerOwner, WorkGate, protect_methods
+    if s.execution_role not in {"web", "worker"}:
+        raise DatabaseConfigurationError("Invalid DIDM_EXECUTION_ROLE.")
+    # Local test/dev callers historically use create_app without a lifespan context.
+    # Hosted runtimes and app.server always defer all database work to startup.
+    deferred = defer_database or s.runtime_environment in {"production", "preview"}
+    engine = None
+    if not deferred:
+        engine = init_db(s.database_url, migrate=s.migrate_on_start, settings=s)
     auto = automation or build_automation(s)
     webhooks = WebhookProcessor(auto, max_attempts=s.webhook_max_attempts, workers=s.webhook_workers)
     limiter = RateLimiter()
@@ -93,42 +105,137 @@ def create_app(s: Settings | None = None, automation: Automation | None = None, 
     from .saas.outbound import OutboundHistory
     outbound_history = OutboundHistory(s)
 
+    fence = AutomationFence(s)
+    for name in ("start_batch", "auto_dial", "stop", "resume", "fill_slots", "handle_result",
+                 "handle_event_call", "check_stuck_calls"):
+        setattr(auto, name, fence.wrap(getattr(auto, name)))
+    outbound_history.run = fence.wrap(outbound_history.run)
+    if campaign_sync is not None:
+        campaign_sync.run = fence.wrap(campaign_sync.run)
+    owner = WorkerOwner(s)
+    work_gate = WorkGate(s, owner if s.execution_role == "worker" and s.worker_enabled else None)
+    for service, names in (
+        (auto, ("start_batch", "auto_dial", "stop", "resume", "fill_slots", "handle_result",
+                "handle_event_call", "check_stuck_calls", "send_daily_report", "dispatch_whatsapp", "reconcile_whatsapp")),
+        (webhooks, ("record", "process", "drain", "retry")),
+        (training, ("request_session", "launch_phone", "handle_provider_result", "sweep",
+                    "authorize_browser", "browser_event", "cancel", "finalize_usage", "reconcile")),
+        (intelligence, ("run_due_jobs", "run_job", "heartbeat", "reconcile_dispatch")),
+        (recordings, ("sweep_retention", "verify_storage", "copy_for_session", "delete")),
+        (outbound_history, ("run",)),
+        (campaign_sync, ("run",)),
+    ):
+        if service is not None:
+            protect_methods(service, s, names, gate=work_gate)
+
     @asynccontextmanager
     async def lifespan(app):
+        nonlocal scheduler, engine
+        if s.runtime_environment == "preview":
+            # No copied database jobs or production credentials are usable in preview.
+            yield
+            return
+        if engine is None:
+            engine = init_db(s.database_url,
+                             migrate=s.migrate_on_start and s.runtime_environment != "production",
+                             settings=s)
+        try:
+            if start_scheduler and s.execution_role == "worker" and s.worker_enabled:
+                from .migrate import schema_status
+                if not schema_status(engine)["up_to_date"]:
+                    raise DatabaseUnavailable("schema")
+                owner.acquire()
+                for service, names in (
+                    (auto, ("check_stuck_calls", "fill_slots", "send_daily_report", "auto_dial")),
+                    (training, ("sweep",)), (intelligence, ("run_due_jobs",)),
+                    (recordings, ("sweep_retention", "verify_storage")),
+                    (outbound_history, ("run",)), (campaign_sync, ("run",)),
+                    (webhooks, ("drain", "process")),
+                ):
+                    if service is not None:
+                        protect_methods(service, s, names, owner, gate=work_gate)
+                start_jobs()
+            yield
+        finally:
+            work_gate.stop()  # queued work must fail before claims/provider calls
+            from .db import dispose_db
+            # All resources get cleanup even if another resource's cleanup raises.
+            with ExitStack() as cleanup:
+                cleanup.callback(dispose_db, engine)
+                cleanup.callback(fence.close)
+                cleanup.callback(owner.close)
+                if scheduler:
+                    cleanup.callback(scheduler.shutdown, wait=False)
+                cleanup.callback(work_gate.drain, timeout=15)
+                cleanup.callback(webhooks.stop, timeout=1)
+            engine = None
+
+    def start_jobs():
         nonlocal scheduler
-        if start_scheduler:
-            from apscheduler.schedulers.background import BackgroundScheduler
-            scheduler = BackgroundScheduler(timezone=s.timezone)
-            scheduler.add_job(auto.check_stuck_calls, "interval", minutes=5, id="stuck")
-            if outbound_history.configured():
-                scheduler.add_job(outbound_history.run, "interval", seconds=60, id="outbound_history",
-                                  max_instances=1, coalesce=True)
-            if campaign_sync:
-                scheduler.add_job(campaign_sync.run, "interval", seconds=60, id="campaign_results",
-                                  max_instances=1, coalesce=True)
-            # Recover an existing batch after restart or a failed webhook follow-up,
-            # even when automatic creation of new batches is disabled.
-            scheduler.add_job(auto.fill_slots, "interval", seconds=30, id="campaign_queue",
+        from apscheduler.schedulers.background import BackgroundScheduler
+        scheduler = BackgroundScheduler(timezone=s.timezone,
+                                        executors={"default": {"type": "threadpool", "max_workers": 1}},
+                                        job_defaults={"max_instances": 1, "coalesce": True})
+        scheduler.add_job(auto.check_stuck_calls, "interval", minutes=5, id="stuck")
+        if outbound_history.configured():
+            scheduler.add_job(outbound_history.run, "interval", seconds=60, id="outbound_history",
                               max_instances=1, coalesce=True)
-            scheduler.add_job(auto.send_daily_report, "cron", hour=s.daily_report_hour,
-                              minute=s.daily_report_minute, id="report")
-            scheduler.add_job(training.sweep, "interval", minutes=1, id="training_sweep")
-            scheduler.add_job(intelligence.run_due_jobs, "interval", minutes=1, id="training_jobs")
-            # Retention for every category (retention.py): reports only, unless RETENTION_ENFORCEMENT_ENABLED
-            scheduler.add_job(recordings.sweep_retention, "cron", hour=3, minute=30, id="retention")
-            scheduler.add_job(recordings.verify_storage, "cron", hour=4, minute=15, id="recording_verify")
-            if s.auto_dial_minutes > 0:
-                scheduler.add_job(auto.auto_dial, "interval", minutes=s.auto_dial_minutes, id="auto_dial")
-            scheduler.start()
-            webhooks.start()  # retries failed events in both modes, and processes queued ones
-        log.info("DIDM automation started. Test mode: %s. Auto calling every %s min (0 = off)",
-                 s.dry_run, s.auto_dial_minutes)
-        yield
-        webhooks.stop()
-        if scheduler:
-            scheduler.shutdown(wait=False)
+        if campaign_sync:
+            scheduler.add_job(campaign_sync.run, "interval", seconds=60, id="campaign_results",
+                              max_instances=1, coalesce=True)
+        # Recover an existing batch after restart or a failed webhook follow-up,
+        # even when automatic creation of new batches is disabled.
+        scheduler.add_job(auto.fill_slots, "interval", seconds=30, id="campaign_queue",
+                          max_instances=1, coalesce=True)
+        scheduler.add_job(auto.send_daily_report, "cron", hour=s.daily_report_hour,
+                          minute=s.daily_report_minute, id="report")
+        scheduler.add_job(training.sweep, "interval", minutes=1, id="training_sweep")
+        scheduler.add_job(intelligence.run_due_jobs, "interval", minutes=1, id="training_jobs")
+        # Retention for every category (retention.py): reports only, unless RETENTION_ENFORCEMENT_ENABLED
+        scheduler.add_job(recordings.sweep_retention, "cron", hour=3, minute=30, id="retention")
+        scheduler.add_job(recordings.verify_storage, "cron", hour=4, minute=15, id="recording_verify")
+        if s.auto_dial_minutes > 0:
+            scheduler.add_job(auto.auto_dial, "interval", minutes=s.auto_dial_minutes, id="auto_dial")
+        scheduler.start()
+        webhooks.start()  # retries failed events in both modes, and processes queued ones
 
     app = FastAPI(title="DIDM Automation", lifespan=lifespan)
+    from fastapi.responses import JSONResponse
+    from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
+
+    @app.exception_handler(DatabaseUnavailable)
+    async def unavailable(request, exc):
+        return JSONResponse({"detail": "Database temporarily unavailable", "code": exc.category},
+                            status_code=503, headers={"Retry-After": "30"})
+
+    @app.exception_handler(MaintenanceActive)
+    async def maintenance_error(request, exc):
+        return JSONResponse({"detail": "Application temporarily unavailable"}, status_code=503,
+                            headers={"Retry-After": "60"})
+
+    @app.exception_handler(PoolTimeout)
+    async def pool_exhausted(request, exc):
+        return JSONResponse({"detail": "Database temporarily unavailable", "code": "pool_exhausted"},
+                            status_code=503, headers={"Retry-After": "5"})
+
+    @app.exception_handler(DBAPIError)
+    async def database_error(request, exc):
+        # Expected integrity conflicts are handled inside their business routes.
+        from .db_runtime import category
+        return JSONResponse({"detail": "Database operation failed", "code": category(exc)}, status_code=503)
+
+    @app.middleware("http")
+    async def maintenance_gate(request, call_next):
+        # Block all business routes, including GETs which can sync providers or write sessions.
+        if request.url.path not in {"/healthz", "/readyz"}:
+            try:
+                check_traffic(s)
+                if s.execution_role == "worker":
+                    raise MaintenanceActive()  # worker listener exposes health only
+            except MaintenanceActive as exc:
+                return await maintenance_error(request, exc)
+        return await call_next(request)
+    app.state.work_gate = work_gate
     app.state.automation = auto
     app.state.webhooks = webhooks
     app.state.settings = s
@@ -176,8 +283,15 @@ def create_app(s: Settings | None = None, automation: Automation | None = None, 
         return {"ok": True, "dry_run": s.dry_run}
 
     def _readiness():
+        try:
+            check_traffic(s)
+        except MaintenanceActive:
+            return {"ok": False, "database": "disabled", "schema": {"up_to_date": False}}
         from .saas.readiness import readiness
-        return readiness(s, scheduler=scheduler, webhooks=webhooks, store=store, store_problem=store_problem)
+        result = readiness(s, scheduler=scheduler, webhooks=webhooks, store=store, store_problem=store_problem)
+        if s.execution_role == "worker" and (not s.worker_enabled or owner.lost or scheduler is None):
+            result["ok"] = False
+        return result
 
     @app.get("/readyz")
     def readyz():
@@ -277,9 +391,12 @@ def create_app(s: Settings | None = None, automation: Automation | None = None, 
         e164 = to_e164(phone)
         if not e164:
             raise HTTPException(status_code=400, detail="Bad phone number")
-        res = auto.veblika.send_template(digits_only(e164), template=s.event_template or None,
-                                         language=s.event_language, header_image_url=s.event_header_image_url)
-        return {"phone": e164, "ok": res["ok"], "status_code": res["status_code"], "error": res["error"]}
+        with SessionLocal() as session:
+            res = auto.dispatch_whatsapp(session, e164, "test:" + hashlib.sha256((s.event_template or s.veblika_template).encode()).hexdigest(),
+                template=s.event_template or s.veblika_template, language=s.event_language,
+                header_image_url=s.event_header_image_url)
+        return {"phone": e164, "ok": res["ok"], "status_code": res["status_code"],
+                "error": res["error"], "operation_id": res["operation_id"], "dispatch": res["dispatch"]}
 
     @app.post("/admin/simulate-result", dependencies=[Depends(require_admin)])
     def simulate(req: ResultSimulation):

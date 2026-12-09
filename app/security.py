@@ -3,6 +3,7 @@ import logging
 import re
 import threading
 import time
+import traceback
 from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
@@ -62,6 +63,8 @@ class RateLimiter:
 
 
 _SECRET_PATTERNS = [
+    (re.compile(r"postgres(?:ql)?(?:\+psycopg)?://[^\s\"']+", re.I), "[REDACTED_DATABASE_URL]"),
+    (re.compile(r"(password\s*=\s*)(?:'[^']*'|[^\s;]+)", re.I), r"\1***"),
     (re.compile(r"(/webhooks/[a-z_-]+/)[^/?\s\"]+"), r"\1***"),
     (re.compile(r"((?:^|[?&])(?:token|password)=)[^&\s\"]+", re.I), r"\1***"),
 ]
@@ -83,12 +86,18 @@ class RedactSecretsFilter(logging.Filter):
                                 for a in record.args)
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
+        if record.exc_info:
+            record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)))
+            record.exc_info = None
         return True
 
 
 def install_log_redaction():
     f = RedactSecretsFilter()
-    for name in ("uvicorn.access", "uvicorn.error", "didm", "httpx", "httpx2"):
+    for handler in logging.getLogger().handlers:
+        if not any(isinstance(x, RedactSecretsFilter) for x in handler.filters):
+            handler.addFilter(f)
+    for name in ("uvicorn.access", "uvicorn.error", "didm", "httpx", "httpx2", "sqlalchemy.engine", "sqlalchemy.pool"):
         logger = logging.getLogger(name)
         if not any(isinstance(x, RedactSecretsFilter) for x in logger.filters):
             logger.addFilter(f)

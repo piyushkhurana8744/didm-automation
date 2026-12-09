@@ -1,0 +1,49 @@
+{
+  "status": "PASSED",
+  "isolated_container_image": "postgres:18-alpine",
+  "server_version": "18.7",
+  "server_version_num": 180007,
+  "archive_decrypted_sha256": "84eda0ac92b601134a6a07ec7ebb357ecdc2e76de82988b208f123b190a923dd",
+  "pg_restore_exit_code": 0,
+  "table_count": 60,
+  "total_rows": 3993,
+  "alembic_revision": [
+    "0015_outbound_history"
+  ],
+  "users_count": 7,
+  "sequence_count": 8,
+  "sequences": [
+    {
+      "name": "alerts_id_seq",
+      "last_value": 426
+    },
+    {
+      "name": "audit_events_id_seq",
+      "last_value": 352
+    },
+    {
+      "name": "batches_id_seq",
+      "last_value": 41
+    },
+    {
+      "name": "call_attempts_id_seq",
+      "last_value": 398
+    },
+    {
+      "name": "imported_leads_id_seq",
+      "last_value": 1253
+    },
+    {
+      "name": "outbound_calls_id_seq",
+      "last_value": 544
+    },
+    {
+      "name": "whatsapp_claims_id_seq",
+      "last_value": 375
+    },
+    {
+      "name": "whatsapp_messages_id_seq",
+      "last_value": 375
+    }
+  ]
+}

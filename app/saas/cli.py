@@ -17,6 +17,8 @@ from .passwords import hash_password, password_problem
 
 
 def create_platform_admin(email: str, name: str, password: str) -> str:
+    from ..db_runtime import check_traffic
+    check_traffic(settings)
     email = email.strip().lower()
     problem = password_problem(password)
     if problem:
@@ -42,7 +44,9 @@ def main(argv=None):
     c.add_argument("--email", required=True)
     c.add_argument("--name", default="")
     args = p.parse_args(argv)
-    init_db(settings.database_url, migrate=settings.migrate_on_start)
+    from ..db_runtime import check_traffic
+    check_traffic(settings)
+    init_db(settings.database_url, migrate=settings.migrate_on_start and settings.runtime_environment != "production", settings=settings)
     pw = getpass.getpass("Password (10+ characters): ")
     if pw != getpass.getpass("Repeat password: "):
         print("Passwords do not match.", file=sys.stderr)

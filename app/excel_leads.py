@@ -258,6 +258,9 @@ def queue_details(session, automation=None):
                 eligible = False
                 state, label = "calling", ("Request accepted · waiting for provider result" if call.attempt_id
                                             else "Sending call request · ringing not confirmed")
+            elif call.state == "uncertain":
+                eligible = False
+                state, label = "uncertain", "Quarantined · provider reconciliation required"
             elif call.state == "done":
                 state, label = "completed", {"connected": "Connected · call ended", "no_answer": "Provider reported no answer", "busy": "Provider reported busy · not connected"}.get(call.status, "Call ended · " + (call.status or "unknown result"))
                 if call.status == "busy":
@@ -292,7 +295,7 @@ def queue_details(session, automation=None):
 
 def _require_idle(session):
     if session.scalars(select(Batch).where(Batch.active.is_(True))).first() or session.scalars(
-            select(CallAttempt).where(CallAttempt.state == "calling")).first():
+            select(CallAttempt).where(CallAttempt.state.in_(("calling", "uncertain")))).first():
         raise ValueError("Pehle Stop karein aur current call finish hone dein, phir file replace/remove karein.")
 
 

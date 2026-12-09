@@ -8,7 +8,7 @@ RUN npm run build
 
 # Stage 2: the Python app, which also serves the built web app at /app
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DIDM_ENV=production DIDM_LOAD_DOTENV=false MIGRATE_ON_START=false DIDM_EXECUTION_ROLE=web
 WORKDIR /srv
 COPY requirements.txt .
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin \
@@ -22,8 +22,10 @@ COPY --from=web /web/out ./frontend/out
 # The app never writes to its own files; it runs as an unprivileged user
 USER app
 ENV PORT=8000
-# One worker only: the dialer keeps its batch lock, scheduler, webhook worker and rate limits in this process.
-# Migrations run at start-up unless MIGRATE_ON_START=false, under a PostgreSQL advisory lock. The controlled
-# alternative is "python -m app.migrate" as a deploy step (docs/phase5_deployment.md).
-# The graceful timeout lets in-flight webhook requests finish when Render stops the old instance.
+# This is the web process. Run the explicitly approved dedicated worker separately
+# with python -m app.worker and the worker role/enablement/owner settings.
+# Production never migrates at startup. Use the separately authorized operator
+# command with migration-login credentials and the DIDM ownership role.
+# Keep one web process unless the aggregate ordinary/coordination connection budget
+# (including deployment overlap and worker ownership) has been demonstrated.
 CMD ["sh", "-c", "uvicorn app.server:app --host 0.0.0.0 --port ${PORT} --workers 1 --timeout-graceful-shutdown 20"]

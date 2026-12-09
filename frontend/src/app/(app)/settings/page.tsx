@@ -119,8 +119,8 @@ function Settings({ membership }: { membership: Membership }) {
               className="input mono"
               value={sarvamContextVariable}
               onChange={(e) => setSarvamContextVariable(e.target.value)}
-              placeholder="trainee_training_context"
-              hint="Enter the exact variable referenced in the Sarvam agent prompt. Personal instructions, text, extracted PDF text and imported transcripts are sent here when each call starts."
+              placeholder="Exact variable name from Sarvam"
+              hint="Create an input variable in the Sarvam agent, enable sending it to the LLM, and enter its exact name here. Personal instructions and uploaded material are sent to this variable when each call starts. Use the published agent version that includes it."
             />
             <div>
               <Button type="submit" busy={busy} disabled={name.trim() === org.name && sarvamNameVariable.trim() === originalSarvamNameVariable && sarvamContextVariable.trim() === originalSarvamContextVariable}>

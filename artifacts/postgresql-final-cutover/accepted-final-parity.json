@@ -1,0 +1,341 @@
+{
+  "accepted_constraint_keys": [
+    "public.agent_validation_runs.ck_agent_validation_runs_status",
+    "public.agent_versions.ck_agent_versions_release_state",
+    "public.agent_versions.ck_agent_versions_status",
+    "public.evaluation_jobs.ck_evaluation_jobs_kind",
+    "public.evaluation_jobs.ck_evaluation_jobs_status",
+    "public.evaluation_rubric_versions.ck_rubric_versions_status",
+    "public.knowledge_document_revisions.ck_knowledge_revisions_malware_state",
+    "public.knowledge_document_revisions.ck_knowledge_revisions_processing_state",
+    "public.knowledge_documents.ck_knowledge_documents_kind",
+    "public.knowledge_documents.ck_knowledge_documents_status",
+    "public.knowledge_faq_revisions.ck_knowledge_faq_revisions_status",
+    "public.knowledge_jobs.ck_knowledge_jobs_status",
+    "public.knowledge_libraries.ck_knowledge_libraries_status",
+    "public.provider_syncs.ck_provider_syncs_status",
+    "public.training_evaluations.ck_training_evaluations_status",
+    "public.training_recordings.ck_training_recordings_status",
+    "public.training_sessions.ck_training_sessions_channel",
+    "public.training_sessions.ck_training_sessions_status",
+    "public.training_transcript_turns.ck_transcript_turns_speaker",
+    "public.training_transcripts.ck_training_transcripts_status",
+    "public.training_usage_reservations.ck_training_reservations_status"
+  ],
+  "comparison_scope": "point-in-time; source write quiescence not verified",
+  "parity": "PASSED",
+  "table_counts": [
+    {
+      "table": "public.agent_assignments",
+      "source": 32,
+      "target": 32
+    },
+    {
+      "table": "public.agent_validation_runs",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.agent_version_knowledge_items",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.agent_versions",
+      "source": 15,
+      "target": 15
+    },
+    {
+      "table": "public.agents",
+      "source": 13,
+      "target": 13
+    },
+    {
+      "table": "public.alembic_version",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.alerts",
+      "source": 426,
+      "target": 426
+    },
+    {
+      "table": "public.audit_events",
+      "source": 352,
+      "target": 352
+    },
+    {
+      "table": "public.auth_sessions",
+      "source": 82,
+      "target": 82
+    },
+    {
+      "table": "public.batches",
+      "source": 41,
+      "target": 41
+    },
+    {
+      "table": "public.browser_session_tokens",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.call_attempts",
+      "source": 398,
+      "target": 398
+    },
+    {
+      "table": "public.evaluation_jobs",
+      "source": 29,
+      "target": 29
+    },
+    {
+      "table": "public.evaluation_rubric_versions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.evaluation_rubrics",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.evaluation_usage",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.imported_leads",
+      "source": 265,
+      "target": 265
+    },
+    {
+      "table": "public.invitations",
+      "source": 6,
+      "target": 6
+    },
+    {
+      "table": "public.knowledge_chunks",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_document_revisions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_documents",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_embeddings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_faq_entries",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_faq_revisions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_jobs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_libraries",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_retrieval_events",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_snapshot_items",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_snapshots",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_text_blocks",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.memberships",
+      "source": 7,
+      "target": 7
+    },
+    {
+      "table": "public.organizations",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.outbound_calls",
+      "source": 544,
+      "target": 544
+    },
+    {
+      "table": "public.outbound_sync_states",
+      "source": 13,
+      "target": 13
+    },
+    {
+      "table": "public.password_reset_tokens",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.phone_verification_challenges",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.provider_connections",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.provider_syncs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.retention_runs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.retrieval_credentials",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.settings",
+      "source": 82,
+      "target": 82
+    },
+    {
+      "table": "public.team_members",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.teams",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.trainee_agent_training_profiles",
+      "source": 4,
+      "target": 4
+    },
+    {
+      "table": "public.training_evaluations",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_org_limits",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.training_org_settings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_recordings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_scenarios",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_session_events",
+      "source": 173,
+      "target": 173
+    },
+    {
+      "table": "public.training_sessions",
+      "source": 48,
+      "target": 48
+    },
+    {
+      "table": "public.training_transcript_turns",
+      "source": 170,
+      "target": 170
+    },
+    {
+      "table": "public.training_transcripts",
+      "source": 16,
+      "target": 16
+    },
+    {
+      "table": "public.training_usage_adjustments",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_usage_events",
+      "source": 64,
+      "target": 64
+    },
+    {
+      "table": "public.training_usage_reservations",
+      "source": 48,
+      "target": 48
+    },
+    {
+      "table": "public.users",
+      "source": 7,
+      "target": 7
+    },
+    {
+      "table": "public.webhook_events",
+      "source": 417,
+      "target": 417
+    },
+    {
+      "table": "public.whatsapp_claims",
+      "source": 362,
+      "target": 362
+    },
+    {
+      "table": "public.whatsapp_messages",
+      "source": 375,
+      "target": 375
+    }
+  ],
+  "password_hash_comparison": {
+    "source_users": 7,
+    "target_users": 7,
+    "same_user_ids": true,
+    "equal_hashes": 7,
+    "different_hash_ids": []
+  },
+  "differences": [],
+  "sequence_count_source": 8,
+  "sequence_count_target": 8,
+  "no_mutations": true,
+  "automatic_retries": false
+}

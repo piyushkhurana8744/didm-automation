@@ -67,8 +67,13 @@ class OutboundHistory:
                     return
                 # Five pages per pass; unfinished windows resume at their saved offset.
                 for _ in range(5):
-                    page = self.analytics.list_outbound(agent.provider_app_id, state.window_start,
-                                                       state.window_end, state.offset)
+                    window_start, window_end, offset = state.window_start, state.window_end, state.offset
+                    # The prior page/cursor is committed. Do not hold its read transaction during I/O.
+                    db.commit()
+                    from ..db_runtime import check_traffic
+                    check_traffic(self.s)
+                    page = self.analytics.list_outbound(agent.provider_app_id, window_start,
+                                                       window_end, offset)
                     items = page.get("items") or []
                     for item in items:
                         if item.get("channel_direction") != "outbound" or not item.get("attempt_id"):
@@ -118,6 +123,9 @@ class OutboundHistory:
                         provider_session_id=call.interaction_id, started_at=call.started_at,
                         max_duration_seconds=max(call.duration or 0, 7200))
                     try:
+                        db.commit()
+                        from ..db_runtime import check_traffic
+                        check_traffic(self.s)
                         call.transcript = self.analytics.conversation(sess)
                         call.transcript_retry_at = now + timedelta(days=36500)
                     except JobRetry as exc:

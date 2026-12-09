@@ -341,7 +341,8 @@ def test_dial_marks_sheet_and_sends_variables(env):
     assert r["ok"] and r["dialled_now"] == 1
     phone, variables, meta = sarvam.calls[0]
     assert phone == "+919810512345"
-    assert variables["lead_name"] == "Riya" and variables["course_interest"] == "Master course"
+    assert variables["lead_name"] == "Riya" and variables["course_name"] == "Master course"
+    assert set(variables) == {"lead_name", "course_name", "detail_note"}
     assert meta["row"] == "2"
     assert sheet.rows[2][6] == "HTTP 200" and sheet.rows[2][8] == "att-1" and sheet.rows[2][19] == "1"
 
@@ -472,8 +473,9 @@ def test_whatsapp_failure_alerts(env):
     client, auto, sheet, sarvam, veb, mail = env([row("A", "9000000001")], wa_ok=False)
     client.post("/admin/dial", json={"count": 1}, headers=H)
     client.post("/webhooks/sarvam/hook", json=result("att-1", 2))
-    assert "HTTP 500" in sheet.rows[2][21]
-    assert any("WhatsApp" in s for s, _ in mail.sent)
+    assert "quarantined" in sheet.rows[2][21]
+    assert len(veb.sent) == 1
+    assert mail.sent == []  # unresolved acceptance is quarantined, not retried through email
 
 
 def test_wrong_webhook_secret_rejected(env):
@@ -481,7 +483,7 @@ def test_wrong_webhook_secret_rejected(env):
     assert client.post("/webhooks/sarvam/nope", json=result("x", 2)).status_code == 404
 
 
-def test_stuck_call_closed_and_queue_moves(env):
+def test_stuck_call_quarantined_without_queue_redispatch(env):
     client, auto, sheet, sarvam, *_ = env([row("A", "9000000001"), row("B", "9000000002")])
     client.post("/admin/dial", json={"count": 2}, headers=H)
     with SessionLocal() as s:
@@ -489,8 +491,8 @@ def test_stuck_call_closed_and_queue_moves(env):
         c.started_at = c.started_at - timedelta(hours=1)
         s.commit()
     assert auto.check_stuck_calls() == 1
-    assert sheet.rows[2][6] == "Done: no_result"
-    assert len(sarvam.calls) == 2
+    assert sheet.rows[2][6].startswith("Quarantined")
+    assert len(sarvam.calls) == 1
 
 
 # ---------- reports and dashboard ----------
@@ -538,13 +540,13 @@ def test_sarvam_client_request_shape(tmp_path):
 
 
 @respx.mock
-def test_sarvam_client_retries_server_errors(tmp_path, monkeypatch):
+def test_sarvam_dispatch_does_not_retry_ambiguous_server_errors(tmp_path, monkeypatch):
     monkeypatch.setattr("app.integrations.time.sleep", lambda *_: None)
     s = live_settings(tmp_path)
     route = respx.post("https://apps.sarvam.ai/api/outbounds/v1/orgs/o/workspaces/w/outbounds").mock(
         side_effect=[httpx.Response(503), httpx.Response(200, json={"attempt_id": "x"})])
-    assert Sarvam(s).start_call("+919810512345", {}, {})["ok"]
-    assert route.call_count == 2
+    assert not Sarvam(s).start_call("+919810512345", {}, {})["ok"]
+    assert route.call_count == 1
 
 
 @respx.mock
@@ -663,7 +665,8 @@ def test_admin_test_whatsapp_reports_veblika_answer(env):
     assert page.status_code == 200 and "Send now" in page.text and veb.sent == []
     assert client.post("/admin/test-whatsapp?phone=8909240668").status_code == 401
     r = client.post("/admin/test-whatsapp?phone=8909240668", headers=H).json()
-    assert r == {"phone": "+918909240668", "ok": False, "status_code": 500, "error": "boom"}
+    assert {k: r[k] for k in ("phone", "ok", "status_code", "error")} == {"phone": "+918909240668", "ok": False, "status_code": 500, "error": "boom"}
+    assert r["dispatch"] == "quarantined" and r["operation_id"]
     assert veb.sent == ["918909240668"]
 
 
@@ -676,4 +679,4 @@ def test_veblika_can_send_through_make_hook(tmp_path):
     res = Veblika(s).send_template("918909240668", template="t1")
     assert res["ok"] and "to=918909240668" in route.calls[0].request.content.decode()
     respx.post("https://hook.example/abc").mock(return_value=httpx.Response(401, json={"message": "bad key"}))
-    assert Veblika(s).send_template("918909240668")["error"] == "bad key"
+    assert "acceptance unconfirmed" in Veblika(s).send_template("918909240668")["error"]

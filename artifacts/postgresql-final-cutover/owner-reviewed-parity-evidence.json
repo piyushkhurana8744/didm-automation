@@ -1,0 +1,803 @@
+{
+  "data_contents": "MATCH",
+  "table_counts": [
+    {
+      "table": "public.agent_assignments",
+      "source": 32,
+      "target": 32
+    },
+    {
+      "table": "public.agent_validation_runs",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.agent_version_knowledge_items",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.agent_versions",
+      "source": 15,
+      "target": 15
+    },
+    {
+      "table": "public.agents",
+      "source": 13,
+      "target": 13
+    },
+    {
+      "table": "public.alembic_version",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.alerts",
+      "source": 426,
+      "target": 426
+    },
+    {
+      "table": "public.audit_events",
+      "source": 352,
+      "target": 352
+    },
+    {
+      "table": "public.auth_sessions",
+      "source": 82,
+      "target": 82
+    },
+    {
+      "table": "public.batches",
+      "source": 41,
+      "target": 41
+    },
+    {
+      "table": "public.browser_session_tokens",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.call_attempts",
+      "source": 398,
+      "target": 398
+    },
+    {
+      "table": "public.evaluation_jobs",
+      "source": 29,
+      "target": 29
+    },
+    {
+      "table": "public.evaluation_rubric_versions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.evaluation_rubrics",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.evaluation_usage",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.imported_leads",
+      "source": 265,
+      "target": 265
+    },
+    {
+      "table": "public.invitations",
+      "source": 6,
+      "target": 6
+    },
+    {
+      "table": "public.knowledge_chunks",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_document_revisions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_documents",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_embeddings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_faq_entries",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_faq_revisions",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_jobs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_libraries",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_retrieval_events",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_snapshot_items",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_snapshots",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.knowledge_text_blocks",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.memberships",
+      "source": 7,
+      "target": 7
+    },
+    {
+      "table": "public.organizations",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.outbound_calls",
+      "source": 544,
+      "target": 544
+    },
+    {
+      "table": "public.outbound_sync_states",
+      "source": 13,
+      "target": 13
+    },
+    {
+      "table": "public.password_reset_tokens",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.phone_verification_challenges",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.provider_connections",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.provider_syncs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.retention_runs",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.retrieval_credentials",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.settings",
+      "source": 82,
+      "target": 82
+    },
+    {
+      "table": "public.team_members",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.teams",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.trainee_agent_training_profiles",
+      "source": 4,
+      "target": 4
+    },
+    {
+      "table": "public.training_evaluations",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_org_limits",
+      "source": 1,
+      "target": 1
+    },
+    {
+      "table": "public.training_org_settings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_recordings",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_scenarios",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_session_events",
+      "source": 173,
+      "target": 173
+    },
+    {
+      "table": "public.training_sessions",
+      "source": 48,
+      "target": 48
+    },
+    {
+      "table": "public.training_transcript_turns",
+      "source": 170,
+      "target": 170
+    },
+    {
+      "table": "public.training_transcripts",
+      "source": 16,
+      "target": 16
+    },
+    {
+      "table": "public.training_usage_adjustments",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "table": "public.training_usage_events",
+      "source": 64,
+      "target": 64
+    },
+    {
+      "table": "public.training_usage_reservations",
+      "source": 48,
+      "target": 48
+    },
+    {
+      "table": "public.users",
+      "source": 7,
+      "target": 7
+    },
+    {
+      "table": "public.webhook_events",
+      "source": 417,
+      "target": 417
+    },
+    {
+      "table": "public.whatsapp_claims",
+      "source": 362,
+      "target": 362
+    },
+    {
+      "table": "public.whatsapp_messages",
+      "source": 375,
+      "target": 375
+    }
+  ],
+  "password_hash_comparison": {
+    "source_users": 7,
+    "target_users": 7,
+    "same_user_ids": true,
+    "equal_hashes": 7,
+    "different_hash_ids": []
+  },
+  "sequences": "8 of 8 match including definition, last_value, is_called",
+  "strict_schema": "21 CHECK expression differences",
+  "all_other_compared_schema_sections": "MATCH",
+  "array_cast_expansion_verified_for_all_21": true,
+  "constraint_differences": [
+    {
+      "schema": "public",
+      "table": "agent_validation_runs",
+      "constraint": "ck_agent_validation_runs_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'passed'::character varying, 'failed'::character varying, 'error'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'passed'::character varying, 'failed'::character varying, 'error'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('passed'::character varying)::text, ('failed'::character varying)::text, ('error'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('passed'::character varying)::text, ('failed'::character varying)::text, ('error'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "agent_versions",
+      "constraint": "ck_agent_versions_release_state",
+      "source": [
+        true,
+        "CHECK (((release_state)::text = ANY ((ARRAY['legacy'::character varying, 'draft'::character varying, 'validating'::character varying, 'validation_failed'::character varying, 'ready'::character varying, 'provider_sync_pending'::character varying, 'provider_sync_failed'::character varying, 'provider_synced'::character varying, 'published'::character varying])::text[])))",
+        "((release_state)::text = ANY ((ARRAY['legacy'::character varying, 'draft'::character varying, 'validating'::character varying, 'validation_failed'::character varying, 'ready'::character varying, 'provider_sync_pending'::character varying, 'provider_sync_failed'::character varying, 'provider_synced'::character varying, 'published'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((release_state)::text = ANY (ARRAY[('legacy'::character varying)::text, ('draft'::character varying)::text, ('validating'::character varying)::text, ('validation_failed'::character varying)::text, ('ready'::character varying)::text, ('provider_sync_pending'::character varying)::text, ('provider_sync_failed'::character varying)::text, ('provider_synced'::character varying)::text, ('published'::character varying)::text])))",
+        "((release_state)::text = ANY (ARRAY[('legacy'::character varying)::text, ('draft'::character varying)::text, ('validating'::character varying)::text, ('validation_failed'::character varying)::text, ('ready'::character varying)::text, ('provider_sync_pending'::character varying)::text, ('provider_sync_failed'::character varying)::text, ('provider_synced'::character varying)::text, ('published'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "agent_versions",
+      "constraint": "ck_agent_versions_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('published'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('published'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_jobs",
+      "constraint": "ck_evaluation_jobs_kind",
+      "source": [
+        true,
+        "CHECK (((kind)::text = ANY ((ARRAY['transcript'::character varying, 'evaluation'::character varying, 'recording'::character varying, 'reconcile'::character varying])::text[])))",
+        "((kind)::text = ANY ((ARRAY['transcript'::character varying, 'evaluation'::character varying, 'recording'::character varying, 'reconcile'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((kind)::text = ANY (ARRAY[('transcript'::character varying)::text, ('evaluation'::character varying)::text, ('recording'::character varying)::text, ('reconcile'::character varying)::text])))",
+        "((kind)::text = ANY (ARRAY[('transcript'::character varying)::text, ('evaluation'::character varying)::text, ('recording'::character varying)::text, ('reconcile'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_jobs",
+      "constraint": "ck_evaluation_jobs_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'skipped'::character varying, 'dead'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'skipped'::character varying, 'dead'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('succeeded'::character varying)::text, ('skipped'::character varying)::text, ('dead'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('succeeded'::character varying)::text, ('skipped'::character varying)::text, ('dead'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_rubric_versions",
+      "constraint": "ck_rubric_versions_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('published'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('published'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_document_revisions",
+      "constraint": "ck_knowledge_revisions_malware_state",
+      "source": [
+        true,
+        "CHECK (((malware_state)::text = ANY ((ARRAY['pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying, 'not_applicable'::character varying])::text[])))",
+        "((malware_state)::text = ANY ((ARRAY['pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying, 'not_applicable'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((malware_state)::text = ANY (ARRAY[('pending'::character varying)::text, ('clean'::character varying)::text, ('infected'::character varying)::text, ('error'::character varying)::text, ('not_applicable'::character varying)::text])))",
+        "((malware_state)::text = ANY (ARRAY[('pending'::character varying)::text, ('clean'::character varying)::text, ('infected'::character varying)::text, ('error'::character varying)::text, ('not_applicable'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_document_revisions",
+      "constraint": "ck_knowledge_revisions_processing_state",
+      "source": [
+        true,
+        "CHECK (((processing_state)::text = ANY ((ARRAY['quarantined'::character varying, 'uploaded'::character varying, 'scanning'::character varying, 'processing'::character varying, 'review_required'::character varying, 'ready'::character varying, 'failed'::character varying, 'rejected'::character varying])::text[])))",
+        "((processing_state)::text = ANY ((ARRAY['quarantined'::character varying, 'uploaded'::character varying, 'scanning'::character varying, 'processing'::character varying, 'review_required'::character varying, 'ready'::character varying, 'failed'::character varying, 'rejected'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((processing_state)::text = ANY (ARRAY[('quarantined'::character varying)::text, ('uploaded'::character varying)::text, ('scanning'::character varying)::text, ('processing'::character varying)::text, ('review_required'::character varying)::text, ('ready'::character varying)::text, ('failed'::character varying)::text, ('rejected'::character varying)::text])))",
+        "((processing_state)::text = ANY (ARRAY[('quarantined'::character varying)::text, ('uploaded'::character varying)::text, ('scanning'::character varying)::text, ('processing'::character varying)::text, ('review_required'::character varying)::text, ('ready'::character varying)::text, ('failed'::character varying)::text, ('rejected'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_documents",
+      "constraint": "ck_knowledge_documents_kind",
+      "source": [
+        true,
+        "CHECK (((kind)::text = ANY ((ARRAY['file'::character varying, 'faq'::character varying, 'manual'::character varying])::text[])))",
+        "((kind)::text = ANY ((ARRAY['file'::character varying, 'faq'::character varying, 'manual'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((kind)::text = ANY (ARRAY[('file'::character varying)::text, ('faq'::character varying)::text, ('manual'::character varying)::text])))",
+        "((kind)::text = ANY (ARRAY[('file'::character varying)::text, ('faq'::character varying)::text, ('manual'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_documents",
+      "constraint": "ck_knowledge_documents_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('active'::character varying)::text, ('archived'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('active'::character varying)::text, ('archived'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_faq_revisions",
+      "constraint": "ck_knowledge_faq_revisions_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'approved'::character varying, 'superseded'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['draft'::character varying, 'approved'::character varying, 'superseded'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('approved'::character varying)::text, ('superseded'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('draft'::character varying)::text, ('approved'::character varying)::text, ('superseded'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_jobs",
+      "constraint": "ck_knowledge_jobs_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'retry'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'retry'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('retry'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('running'::character varying)::text, ('retry'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_libraries",
+      "constraint": "ck_knowledge_libraries_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('active'::character varying)::text, ('archived'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('active'::character varying)::text, ('archived'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "provider_syncs",
+      "constraint": "ck_provider_syncs_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'attestation_required'::character varying, 'synced'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying, 'attestation_required'::character varying, 'synced'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('running'::character varying)::text, ('attestation_required'::character varying)::text, ('synced'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('running'::character varying)::text, ('attestation_required'::character varying)::text, ('synced'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_evaluations",
+      "constraint": "ck_training_evaluations_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['completed'::character varying, 'insufficient_evidence'::character varying, 'failed'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['completed'::character varying, 'insufficient_evidence'::character varying, 'failed'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('completed'::character varying)::text, ('insufficient_evidence'::character varying)::text, ('failed'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('completed'::character varying)::text, ('insufficient_evidence'::character varying)::text, ('failed'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_recordings",
+      "constraint": "ck_training_recordings_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'stored'::character varying, 'unavailable'::character varying, 'failed'::character varying, 'deleted'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['pending'::character varying, 'stored'::character varying, 'unavailable'::character varying, 'failed'::character varying, 'deleted'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('stored'::character varying)::text, ('unavailable'::character varying)::text, ('failed'::character varying)::text, ('deleted'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('stored'::character varying)::text, ('unavailable'::character varying)::text, ('failed'::character varying)::text, ('deleted'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_sessions",
+      "constraint": "ck_training_sessions_channel",
+      "source": [
+        true,
+        "CHECK (((channel)::text = ANY ((ARRAY['phone'::character varying, 'browser'::character varying])::text[])))",
+        "((channel)::text = ANY ((ARRAY['phone'::character varying, 'browser'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((channel)::text = ANY (ARRAY[('phone'::character varying)::text, ('browser'::character varying)::text])))",
+        "((channel)::text = ANY (ARRAY[('phone'::character varying)::text, ('browser'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_sessions",
+      "constraint": "ck_training_sessions_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['requested'::character varying, 'preparing'::character varying, 'connecting'::character varying, 'active'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'timed_out'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['requested'::character varying, 'preparing'::character varying, 'connecting'::character varying, 'active'::character varying, 'completed'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'timed_out'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('requested'::character varying)::text, ('preparing'::character varying)::text, ('connecting'::character varying)::text, ('active'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text, ('timed_out'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('requested'::character varying)::text, ('preparing'::character varying)::text, ('connecting'::character varying)::text, ('active'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text, ('timed_out'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_transcript_turns",
+      "constraint": "ck_transcript_turns_speaker",
+      "source": [
+        true,
+        "CHECK (((speaker)::text = ANY ((ARRAY['agent'::character varying, 'trainee'::character varying, 'unknown'::character varying])::text[])))",
+        "((speaker)::text = ANY ((ARRAY['agent'::character varying, 'trainee'::character varying, 'unknown'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((speaker)::text = ANY (ARRAY[('agent'::character varying)::text, ('trainee'::character varying)::text, ('unknown'::character varying)::text])))",
+        "((speaker)::text = ANY (ARRAY[('agent'::character varying)::text, ('trainee'::character varying)::text, ('unknown'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_transcripts",
+      "constraint": "ck_training_transcripts_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['complete'::character varying, 'partial'::character varying, 'missing'::character varying, 'failed'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['complete'::character varying, 'partial'::character varying, 'missing'::character varying, 'failed'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('complete'::character varying)::text, ('partial'::character varying)::text, ('missing'::character varying)::text, ('failed'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('complete'::character varying)::text, ('partial'::character varying)::text, ('missing'::character varying)::text, ('failed'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    },
+    {
+      "schema": "public",
+      "table": "training_usage_reservations",
+      "constraint": "ck_training_reservations_status",
+      "source": [
+        true,
+        "CHECK (((status)::text = ANY ((ARRAY['reserved'::character varying, 'confirmed'::character varying, 'settled'::character varying, 'released'::character varying, 'expired'::character varying])::text[])))",
+        "((status)::text = ANY ((ARRAY['reserved'::character varying, 'confirmed'::character varying, 'settled'::character varying, 'released'::character varying, 'expired'::character varying])::text[]))",
+        false,
+        false,
+        true,
+        false
+      ],
+      "target": [
+        true,
+        "CHECK (((status)::text = ANY (ARRAY[('reserved'::character varying)::text, ('confirmed'::character varying)::text, ('settled'::character varying)::text, ('released'::character varying)::text, ('expired'::character varying)::text])))",
+        "((status)::text = ANY (ARRAY[('reserved'::character varying)::text, ('confirmed'::character varying)::text, ('settled'::character varying)::text, ('released'::character varying)::text, ('expired'::character varying)::text]))",
+        false,
+        false,
+        true,
+        false
+      ]
+    }
+  ],
+  "production_deployed": false,
+  "databases_modified": false
+}

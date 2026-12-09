@@ -1,0 +1,589 @@
+{
+  "target_identity": {
+    "database": "didm_automation_db",
+    "role": "didm_automation_user",
+    "version": 180007,
+    "read_only": "on"
+  },
+  "security": {
+    "sslmode": "verify-full",
+    "channel_binding": "require",
+    "require_auth": "scram-sha-256",
+    "gssencmode": "disable"
+  },
+  "certifi_bundle_used": true,
+  "tls": [
+    true,
+    "TLSv1.3",
+    "TLS_AES_256_GCM_SHA384",
+    256
+  ],
+  "role": {
+    "connection_limit": 15,
+    "superuser": false,
+    "createdb": false,
+    "createrole": false,
+    "bypassrls": false,
+    "replication": false
+  },
+  "table_permissions": [
+    {
+      "schema": "public",
+      "table": "agent_assignments",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "agent_validation_runs",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "agent_version_knowledge_items",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "agent_versions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "agents",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "alembic_version",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "alerts",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "audit_events",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "auth_sessions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "batches",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "browser_session_tokens",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "call_attempts",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_jobs",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_rubric_versions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_rubrics",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "evaluation_usage",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "imported_leads",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "invitations",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_chunks",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_document_revisions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_documents",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_embeddings",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_faq_entries",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_faq_revisions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_jobs",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_libraries",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_retrieval_events",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_snapshot_items",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_snapshots",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "knowledge_text_blocks",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "memberships",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "organizations",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "outbound_calls",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "outbound_sync_states",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "password_reset_tokens",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "phone_verification_challenges",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "provider_connections",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "provider_syncs",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "retention_runs",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "retrieval_credentials",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "settings",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "team_members",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "teams",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "trainee_agent_training_profiles",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_evaluations",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_org_limits",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_org_settings",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_recordings",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_scenarios",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_session_events",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_sessions",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_transcript_turns",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_transcripts",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_usage_adjustments",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_usage_events",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "training_usage_reservations",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "users",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "webhook_events",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "whatsapp_claims",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    },
+    {
+      "schema": "public",
+      "table": "whatsapp_messages",
+      "select": true,
+      "insert": true,
+      "update": true,
+      "delete": true
+    }
+  ],
+  "sequence_permissions": [
+    {
+      "sequence": "alerts_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "audit_events_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "batches_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "call_attempts_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "imported_leads_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "outbound_calls_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "whatsapp_claims_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    },
+    {
+      "sequence": "whatsapp_messages_id_seq",
+      "usage": true,
+      "select": true,
+      "update": true
+    }
+  ],
+  "runtime_sessions_observed": [
+    [
+      "didm_automation_db",
+      "didm_automation_user",
+      "didm-approved-readonly-parity",
+      "active",
+      2
+    ],
+    [
+      "didm_automation_db",
+      "didm_automation_user",
+      "psql",
+      "idle",
+      1
+    ]
+  ],
+  "revision": [
+    [
+      "0015_outbound_history"
+    ]
+  ],
+  "database_schema_permissions": [
+    true,
+    true,
+    true,
+    true,
+    true
+  ]
+}

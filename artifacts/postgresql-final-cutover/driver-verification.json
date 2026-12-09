@@ -1,0 +1,9 @@
+{
+  "status": "PASSED",
+  "factory": "prepared migration read-only probe",
+  "transaction_read_only": "on",
+  "statement_timeout": "5s",
+  "lock_timeout": "1s",
+  "startup_options_used": false,
+  "application_acceptance": "NOT TESTED"
+}

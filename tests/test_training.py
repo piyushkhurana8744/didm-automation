@@ -205,13 +205,14 @@ def test_org_admin_maps_personal_material_to_exact_sarvam_context_variable(tw):
                          json={"name": "Bad Name"}, headers=csrf).status_code == 422
 
 
-def test_legacy_training_context_setting_uses_standard_lead_note(tw):
+@pytest.mark.parametrize("context_variable", ["trainee_training_context", "call_training_material"])
+def test_context_mapping_preserves_exact_name_with_stale_local_schema(tw, context_variable):
     a = tw.a
     csrf = {"X-CSRF-Token": a.owner.c.cookies.get("didm_csrf")}
     saved = a.owner.c.put(f"{a.base}/training/sarvam-context-variable",
-                          json={"name": "trainee_training_context"}, headers=csrf)
+                          json={"name": context_variable}, headers=csrf)
     assert saved.status_code == 200
-    assert a.owner.get(f"{a.base}/training/sarvam-context-variable").json() == {"name": "lead_note"}
+    assert a.owner.get(f"{a.base}/training/sarvam-context-variable").json() == {"name": context_variable}
     trainee_csrf = {"X-CSRF-Token": a.t1.c.cookies.get("didm_csrf")}
     added = a.t1.c.post(f"{a.base}/my/agents/{a.agent}/training-profile/text",
                         json={"title": "Bhandara", "text": "Bhandara is on 20 November 2026."},
@@ -220,8 +221,8 @@ def test_legacy_training_context_setting_uses_standard_lead_note(tw):
     response = start(a, a.t1)
     assert response.status_code == 201, response.text
     variables = tw.eng.sarvam.calls[-1]["variables"]
-    assert "Bhandara is on 20 November 2026." in variables["lead_note"]
-    assert "trainee_training_context" not in variables
+    assert "Bhandara is on 20 November 2026." in variables[context_variable]
+    assert "lead_note" not in variables
 
 
 def test_new_published_version_does_not_change_existing_session(tw):
@@ -377,11 +378,14 @@ def test_late_result_after_timeout_keeps_terminal_state(tw):
             TrainingUsageEvent.session_id == sid, TrainingUsageEvent.metric == "billable_seconds")) == 1
 
 
-def test_provider_failure_marks_failed_and_releases(tw):
+@pytest.mark.parametrize("provider_status,expected_code", [(400, "provider_rejected"), (500, "provider_unreachable")])
+def test_provider_failure_marks_failed_and_releases(tw, provider_status, expected_code):
     a = tw.a
-    tw.eng.sarvam.fail = 500
+    tw.eng.sarvam.fail = provider_status
     s = start(a, a.t1).json()
-    assert s["status"] == "failed" and s["failure_code"] == "provider_rejected"
+    assert s["status"] == "failed" and s["failure_code"] == expected_code
+    if provider_status == 500:
+        assert row(s["id"]).reconciliation_status == "pending"
     tw.eng.sarvam.fail = None
     assert start(a, a.t1).json()["status"] == "connecting"
 

@@ -65,7 +65,7 @@ class WebhookProcessor:
         return event_id
 
     # ---------- processing ----------
-    def _claim(self, event_id: str) -> bool:
+    def _claim(self, event_id: str) -> int | None:
         now = utcnow()
         with SessionLocal() as session:
             n = session.execute(update(WebhookEvent).where(
@@ -73,17 +73,22 @@ class WebhookProcessor:
                 or_(WebhookEvent.status.in_(("pending", "failed")),
                     (WebhookEvent.status == "processing") & (WebhookEvent.locked_at < now - STALE_LOCK)),
             ).values(status="processing", locked_at=now, attempts=WebhookEvent.attempts + 1,
-                     updated_at=now)).rowcount
+                     updated_at=now).returning(WebhookEvent.attempts)).scalar_one_or_none()
             session.commit()
-        return n == 1
+        return n
 
     def process(self, event_id: str) -> dict | None:
         """Runs one event. Returns the handler result, or None if another worker holds it."""
-        if not self._claim(event_id):
+        if self._stop.is_set():
+            return None
+        generation = self._claim(event_id)
+        if generation is None:
             return None
         with SessionLocal() as session:
             ev = session.get(WebhookEvent, event_id)
-            source, payload, attempts = ev.source, ev.payload, ev.attempts
+            source, payload, attempts = ev.source, ev.payload, generation
+            if ev.attempts != generation or ev.status != "processing":
+                return None
         if source in self.handlers:
             handler = self.handlers[source]
         elif source == "sarvam_result":
@@ -98,8 +103,7 @@ class WebhookProcessor:
         except Exception as exc:  # recorded and retried, never swallowed
             log.exception("webhook failed event=%s source=%s try=%s", event_id, source, attempts)
             result, error = {"ok": False, "reason": "processing error, will retry"}, f"{type(exc).__name__}: {exc}"
-        self._finish(event_id, attempts, result, error)
-        return result
+        return result if self._finish(event_id, attempts, result, error) else None
 
     def _finish(self, event_id: str, attempts: int, result: dict, error: str | None):
         now = utcnow()
@@ -114,8 +118,12 @@ class WebhookProcessor:
             values.update(status="failed", last_error=error[:2000], next_attempt_at=now + backoff(attempts))
             log.warning("webhook retry scheduled event=%s try=%s: %s", event_id, attempts, error)
         with SessionLocal() as session:
-            session.execute(update(WebhookEvent).where(WebhookEvent.id == event_id).values(**values))
+            n = session.execute(update(WebhookEvent).where(
+                WebhookEvent.id == event_id, WebhookEvent.status == "processing",
+                WebhookEvent.attempts == attempts, WebhookEvent.locked_at >= now - STALE_LOCK
+            ).values(**values)).rowcount
             session.commit()
+            return n == 1
 
     def due_events(self, limit: int = 50) -> list[str]:
         now = utcnow()
@@ -127,10 +135,14 @@ class WebhookProcessor:
 
     def drain(self, max_rounds: int = 100) -> int:
         """Processes every due event now, in parallel, 50 at a time. Used by the worker loop and by tests."""
+        if self._stop.is_set():
+            return 0
         if self._pool is None:
             self._pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="webhook")
         done = 0
         for _ in range(max_rounds):
+            if self._stop.is_set():
+                break
             ids = self.due_events()
             if not ids:
                 break
@@ -141,11 +153,11 @@ class WebhookProcessor:
         return done
 
     def retry(self, event_id: str) -> bool:
-        """Admin action: puts a dead or failed event back in the queue with a fresh try count."""
+        """Explicit admin retry; retain monotonic attempts for stale-worker fencing."""
         with SessionLocal() as session:
             n = session.execute(update(WebhookEvent).where(
                 WebhookEvent.id == event_id, WebhookEvent.status.in_(("dead", "failed"))
-            ).values(status="pending", attempts=0, next_attempt_at=utcnow(), updated_at=utcnow())).rowcount
+            ).values(status="pending", next_attempt_at=utcnow(), updated_at=utcnow())).rowcount
             session.commit()
         return n == 1
 
@@ -157,18 +169,24 @@ class WebhookProcessor:
         self._thread = threading.Thread(target=self._run, name="webhook-worker", daemon=True)
         self._thread.start()
 
-    def stop(self):
+    def stop(self, timeout=1):
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=10)
+            self._thread.join(timeout=timeout)
         if self._pool:
-            self._pool.shutdown(wait=False)
+            self._pool.shutdown(wait=False, cancel_futures=True)
             self._pool = None
 
     def _run(self):
         while not self._stop.is_set():
             try:
                 self.drain()
-            except Exception:
-                log.exception("webhook worker loop error")
+            except Exception as exc:
+                from .db_runtime import DatabaseUnavailable, MaintenanceActive
+                if isinstance(exc, MaintenanceActive) or (isinstance(exc, DatabaseUnavailable)
+                        and exc.category in {"authentication", "tls"}):
+                    self._stop.set()
+                    log.error("webhook worker paused by runtime safety gate")
+                    return
+                log.error("webhook worker loop failed (%s)", type(exc).__name__)
             self._stop.wait(self.poll_seconds)

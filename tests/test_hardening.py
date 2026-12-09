@@ -124,11 +124,12 @@ def test_storage_failure_is_not_acknowledged(hook_env, monkeypatch):
     assert c.post("/webhooks/event/hook", json=event_payload()).status_code == 500
 
 
-def test_failures_retry_with_backoff_then_go_dead_and_admin_can_retry(hook_env):
+def test_failures_retry_with_backoff_then_go_dead_and_admin_can_retry(hook_env, monkeypatch):
     client, app, auto, sheet, veb = hook_env(event_template="obt", event_whatsapp_live=True, webhook_max_attempts=2)
     proc = app.state.webhooks
     proc.max_attempts = 2
-    veb.ok = False  # Veblika answers 500: the handler asks for a retry
+    # Generic replayable handler failures still retry; ambiguous sends do not.
+    monkeypatch.setattr(auto, "handle_event_call", lambda payload: {"ok": False, "retryable": True})
     r = client.post("/webhooks/event/hook", json=event_payload()).json()
     eid = r["event_id"]
     with SessionLocal() as db:
@@ -144,12 +145,12 @@ def test_failures_retry_with_backoff_then_go_dead_and_admin_can_retry(hook_env):
     dead = client.get("/admin/webhook-events?status=dead", headers=H).json()
     assert [d["id"] for d in dead] == [eid]
     assert client.get("/admin/webhook-events").status_code == 401
-    veb.ok = True
+    monkeypatch.setattr(auto, "handle_event_call", lambda payload: {"ok": True})
     assert client.post(f"/admin/webhook-events/{eid}/retry", headers=H).json()["queued"] == eid
     assert proc.drain() == 1
     with SessionLocal() as db:
         assert db.get(WebhookEvent, eid).status == "done"
-    assert veb.sent.count("919810000001") == 3  # two failed sends, one good one, no duplicates after success
+    assert veb.sent == []  # replay test never dispatches an external operation
     assert client.post(f"/admin/webhook-events/{eid}/retry", headers=H).status_code == 404
 
 
@@ -220,16 +221,17 @@ def test_slow_webhook_does_not_block_other_requests(hook_env):
     assert second["whatsapp"] == "sent"
 
 
-def test_stale_whatsapp_claim_can_be_reclaimed(hook_env):
+def test_stale_whatsapp_claim_requires_reconciliation(hook_env):
     client, app, auto, sheet, veb = hook_env(event_template="obt", event_whatsapp_live=True)
     with SessionLocal() as db:
         db.add(WhatsAppClaim(phone="+919810000001", kind="obt", state="sending", updated_at=utcnow() - timedelta(hours=1)))
         db.commit()
-    assert client.post("/webhooks/event/hook", json=event_payload()).json()["whatsapp"] == "sent"
+    assert client.post("/webhooks/event/hook", json=event_payload()).json()["whatsapp"].startswith("quarantined")
+    assert veb.sent == []
     with SessionLocal() as db:
         db.add(WhatsAppClaim(phone="+919810000009", kind="obt", state="sending", updated_at=utcnow()))
         db.commit()
-    assert client.post("/webhooks/event/hook", json=event_payload("9810000009")).json()["whatsapp"].startswith("skipped")
+    assert client.post("/webhooks/event/hook", json=event_payload("9810000009")).json()["whatsapp"].startswith("quarantined")
 
 
 # ---------- security ----------

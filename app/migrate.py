@@ -19,9 +19,12 @@ def alembic_config(url: str | None = None) -> Config:
     return cfg
 
 
-def upgrade_head(engine) -> None:
+def upgrade_head(engine, *, owner_role=False) -> None:
     cfg = alembic_config()
     with engine.begin() as conn:
+        if owner_role:
+            # Fixed identifier, never interpolate an environment-supplied role into SQL.
+            conn.execute(text("SET LOCAL ROLE didm_automation_owner"))
         if conn.dialect.name == "postgresql":
             # Two instances starting together (or a pre-deploy step racing a start) wait for each other;
             # the second then finds nothing to do. Released when this transaction ends.
@@ -38,11 +41,34 @@ def schema_status(engine) -> dict:
     return {"current": current, "head": head, "up_to_date": current == head}
 
 
-if __name__ == "__main__":  # python -m app.migrate: the controlled migration step for deployments
-    from .config import settings
+def operator_engine(url):
+    """Shared explicit migration gate for both supported operator entry points."""
+    from .db_runtime import DatabaseConfigurationError, enabled, environment
     from .db import make_engine
+    production = environment() == "production"
+    if production:
+        from sqlalchemy.engine import make_url
+        if not enabled("DIDM_MIGRATION_APPROVED"):
+            raise DatabaseConfigurationError("Explicit production migration approval required.")
+        try:
+            if make_url(url).username == "didm_automation_user":
+                raise ValueError()
+        except Exception:
+            raise DatabaseConfigurationError("Use a separate authorized migration login.") from None
+    from sqlalchemy.engine import make_url
+    owner_role = production and make_url(url).database == "didm_automation_db"
+    return make_engine(url, operator=True), owner_role
 
-    # Match the server's repository .env loading and process-variable precedence.
-    eng = make_engine(settings.database_url)
-    upgrade_head(eng)
-    print(schema_status(eng))
+
+def main():
+    from .config import settings
+    eng, owner_role = operator_engine(settings.database_url)
+    try:
+        upgrade_head(eng, owner_role=owner_role)
+        print(schema_status(eng))
+    finally:
+        eng.dispose()
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+from .db_runtime import environment
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -18,6 +19,8 @@ def load_repository_env(path: Path = LOCAL_ENV_FILE) -> bool:
     do not contain .env, but the explicit opt-out makes that boundary enforceable. Demo/template files
     are deliberately never considered.
     """
+    if environment() in {"production", "preview"}:
+        return False
     enabled = os.getenv("DIDM_LOAD_DOTENV", "true").strip().lower() in ("1", "true", "yes", "on")
     return bool(enabled and path.is_file() and load_dotenv(dotenv_path=path, override=False))
 
@@ -52,6 +55,11 @@ def _clean_secret(name: str, default: str = "") -> str:
 
 @dataclass
 class Settings:
+    runtime_environment: str = field(default_factory=environment)
+    execution_role: str = field(default_factory=lambda: os.getenv("DIDM_EXECUTION_ROLE", "web"))
+    worker_enabled: bool = field(default_factory=lambda: _bool("DIDM_WORKER_ENABLED", False))
+    worker_owner_id: str = field(default_factory=lambda: os.getenv("DIDM_WORKER_OWNER_ID", ""))
+    maintenance: bool = field(default_factory=lambda: _bool("DIDM_MAINTENANCE", False))
     # Safety switches
     dry_run: bool = field(default_factory=lambda: _bool("DRY_RUN", True))
     calling_start_hour: int = field(default_factory=lambda: _int("CALLING_START_HOUR", 9))
@@ -71,7 +79,7 @@ class Settings:
         _clean_secret("WEBHOOK_SECRET", "") or _clean_secret("TRAINING_WEBHOOK_SECRET", "")
     ))
     public_base_url: str = field(default_factory=lambda: os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/"))
-    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./didm.db").strip())
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./didm.db").strip(), repr=False)
 
     # Google Sheet
     spreadsheet_id: str = field(default_factory=lambda: os.getenv("SPREADSHEET_ID", "").strip())
@@ -130,7 +138,8 @@ class Settings:
     webhook_workers: int = field(default_factory=lambda: _int("WEBHOOK_WORKERS", 4))
     webhook_max_attempts: int = field(default_factory=lambda: _int("WEBHOOK_MAX_ATTEMPTS", 5))
     # Run Alembic migrations when the app starts (one worker, so no two processes migrate at once)
-    migrate_on_start: bool = field(default_factory=lambda: _bool("MIGRATE_ON_START", True))
+    migrate_on_start: bool = field(default_factory=lambda: environment() not in {"production", "preview"}
+                                   and _bool("MIGRATE_ON_START", True))
     # Behind Render's proxy the client address is the last X-Forwarded-For entry. Leave off when not behind a proxy.
     trust_proxy_headers: bool = field(default_factory=lambda: _bool("TRUST_PROXY_HEADERS", False))
 

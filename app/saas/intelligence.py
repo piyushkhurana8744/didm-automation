@@ -25,6 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal, utcnow
+from ..claim_runtime import StaleClaim, claim_scope, outside_claim, dispatch_marker, mark_dispatch_started
+from ..worker_runtime import before_external, check_work_allowed
 from .models import (EvaluationJob, EvaluationRubric, EvaluationRubricVersion, EvaluationUsage, TrainingEvaluation,
                      TrainingOrgLimits,
                      TrainingOrgSettings, TrainingRecording, TrainingScenario, TrainingSession, TrainingTranscript,
@@ -469,11 +471,15 @@ def enqueue(db: Session, sess: TrainingSession, kind: str, job_input: dict | Non
     except IntegrityError:
         if not reset:
             return False
+        previous = db.execute(select(EvaluationJob.id, EvaluationJob.attempts, EvaluationJob.job_input).where(
+            EvaluationJob.session_id == sess.id, EvaluationJob.kind == kind).with_for_update()).first()
+        if previous is None or (previous.job_input or {}).get("_external_inflight"):
+            return False
         n = db.execute(update(EvaluationJob).where(
-            EvaluationJob.session_id == sess.id, EvaluationJob.kind == kind,
+            EvaluationJob.id == previous.id, EvaluationJob.attempts == previous.attempts,
             EvaluationJob.status.in_(("succeeded", "skipped", "dead"))).values(
-            status="queued", attempts=0, next_attempt_at=now, error_code=None, last_error=None, finished_at=None,
-            updated_at=now, job_input=job_input or {})).rowcount
+            status="queued", next_attempt_at=now, error_code=None, last_error=None, finished_at=None,
+            updated_at=now, job_input={**(job_input or {}), "_retry_base": previous.attempts})).rowcount
         return n == 1
 
 
@@ -550,29 +556,99 @@ class IntelligenceEngine:
                 (EvaluationJob.status == "running") & (EvaluationJob.locked_until < now)))
                 .order_by(EvaluationJob.next_attempt_at).limit(limit)).all()
         for jid in ids:
+            check_work_allowed()
             res = self.run_job(jid, now)
             if res:
                 out[res] += 1
         return out
 
-    def _claim(self, job_id: str, now: datetime) -> bool:
+    def _claim(self, job_id: str, now: datetime) -> int | None:
         with SessionLocal() as db:
-            n = db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id, or_(
+            # Legacy running evaluation rows have no boundary marker. Their
+            # expired lease is not evidence that the paid request was never sent.
+            expired = db.execute(select(EvaluationJob.attempts, EvaluationJob.job_input).where(
+                EvaluationJob.id == job_id, EvaluationJob.kind == "evaluation",
+                EvaluationJob.status == "running", EvaluationJob.locked_until < now
+            ).with_for_update()).first()
+            if expired is not None:
+                db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id,
+                    EvaluationJob.attempts == expired.attempts, EvaluationJob.status == "running",
+                    EvaluationJob.locked_until < now
+                ).values(status="dead", error_code="dispatch_uncertain", locked_until=None,
+                    job_input={**(expired.job_input or {}), "_external_inflight": True}, updated_at=now))
+            uncertain = EvaluationJob.job_input["_external_inflight"].as_boolean().is_(True)
+            # A process may have died after external acceptance but before storing
+            # its result. Expiry alone cannot authorize another paid request.
+            db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id, uncertain,
+                or_(EvaluationJob.status == "queued", (EvaluationJob.status == "running") &
+                    (EvaluationJob.locked_until < now))).values(
+                        status="dead", error_code="dispatch_uncertain", locked_until=None, updated_at=now))
+            n = db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id, ~uncertain, or_(
                 (EvaluationJob.status == "queued") & (EvaluationJob.next_attempt_at <= now),
                 (EvaluationJob.status == "running") & (EvaluationJob.locked_until < now))).values(
                 status="running", attempts=EvaluationJob.attempts + 1, locked_until=now + JOB_LOCK,
-                updated_at=now)).rowcount
+                updated_at=now).returning(EvaluationJob.attempts)).scalar_one_or_none()
             db.commit()
-        return n == 1
+        return n
+
+    def heartbeat(self, job_id: str, generation: int, now: datetime | None = None) -> bool:
+        now = now or utcnow()
+        with SessionLocal() as db:
+            n = db.execute(update(EvaluationJob).where(
+                EvaluationJob.id == job_id, EvaluationJob.status == "running",
+                EvaluationJob.attempts == generation, EvaluationJob.locked_until > now
+            ).values(locked_until=now + JOB_LOCK, updated_at=now)).rowcount
+            db.commit()
+            return n == 1
+
+    def reconcile_dispatch(self, job_id: str, generation: int, *, outcome: str,
+                           evidence_reference: str, result_id: str | None = None) -> bool:
+        """Trusted operator recovery only; never dispatches or automatically requeues.
+
+        Only verified nonacceptance permits a subsequent explicit reset. Accepted
+        but missing results remain quarantined until separately recovered.
+        """
+        if outcome not in {"not_accepted", "accepted", "unresolved", "result_recorded"} or not evidence_reference or len(evidence_reference)>200:
+            raise ValueError("Exact operation evidence is required")
+        with SessionLocal() as db:
+            job = db.scalars(select(EvaluationJob).where(EvaluationJob.id == job_id).with_for_update()).one()
+            if job.attempts != generation or job.status != "dead" or not (job.job_input or {}).get("_external_inflight"):
+                return False
+            if outcome == "result_recorded":
+                result = db.get(TrainingEvaluation, result_id) if result_id else None
+                requested = (job.job_input or {}).get("rubric_version_id")
+                if (job.kind != "evaluation" or result is None or result.session_id != job.session_id
+                        or (requested and result.rubric_version_id != requested)):
+                    raise ValueError("Exact durable evaluation result required")
+            data = {**job.job_input, "_external_inflight": outcome not in {"not_accepted", "result_recorded"},
+                    "_dispatch_resolution": {"outcome": outcome, "evidence": evidence_reference}}
+            n = db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id,
+                EvaluationJob.attempts == generation, EvaluationJob.status == "dead").values(
+                    job_input=data, status="succeeded" if outcome == "result_recorded" else "dead",
+                    error_code=None if outcome == "result_recorded" else job.error_code)).rowcount
+            db.commit()
+            return n == 1
 
     def run_job(self, job_id: str, now: datetime | None = None) -> str | None:
         now = now or utcnow()
-        if not self._claim(job_id, now):
+        check_work_allowed()
+        generation = self._claim(job_id, now)
+        if generation is None:
             return None
+        try:
+            with claim_scope(EvaluationJob, job_id, generation, "running", "locked_until"):
+                return self._run_claimed(job_id, generation)
+        except StaleClaim:
+            return None  # No failure/finalization or domain writes from a stale claimant.
+
+    def _run_claimed(self, job_id: str, generation: int):
         with SessionLocal() as db:
             job = db.get(EvaluationJob, job_id)
             kind, attempts, max_attempts, sid = job.kind, job.attempts, job.max_attempts, job.session_id
             job_input = dict(job.job_input or {})
+            if attempts != generation or job.status != "running":
+                raise StaleClaim()
+            attempts -= int(job_input.pop("_retry_base", 0))
         handler = {"transcript": self._job_transcript, "evaluation": self._job_evaluation,
                    "recording": self._job_recording, "reconcile": self._job_reconcile}[kind]
         try:
@@ -580,6 +656,8 @@ class IntelligenceEngine:
             values = {"status": outcome, "error_code": None if outcome == "succeeded" else note,
                       "last_error": None, "finished_at": utcnow(), "job_input": {}}
             result = outcome
+        except StaleClaim:
+            raise
         except JobRetry as e:
             if attempts >= max_attempts:
                 values = {"status": "dead", "error_code": e.code, "last_error": str(e)[:300], "finished_at": utcnow(),
@@ -606,10 +684,18 @@ class IntelligenceEngine:
                 values = {"status": "queued", "error_code": "internal_error", "last_error": type(exc).__name__,
                           "next_attempt_at": utcnow() + timedelta(seconds=backoff_seconds(attempts))}
                 result = "retried"
-        with SessionLocal() as db:
-            db.execute(update(EvaluationJob).where(EvaluationJob.id == job_id, EvaluationJob.status == "running")
-                       .values(locked_until=None, updated_at=utcnow(), **values))
+        with outside_claim(), SessionLocal() as db:
+            current_input = db.scalar(select(EvaluationJob.job_input).where(EvaluationJob.id == job_id)) or {}
+            if current_input.get("_external_inflight"):
+                values = {"status": "dead", "error_code": "dispatch_uncertain", "finished_at": utcnow()}
+                result = "dead"
+            n = db.execute(update(EvaluationJob).where(
+                EvaluationJob.id == job_id, EvaluationJob.status == "running",
+                EvaluationJob.attempts == generation, EvaluationJob.locked_until > utcnow()
+            ).values(locked_until=None, updated_at=utcnow(), **values)).rowcount
             db.commit()
+            if n != 1:
+                return None
         slog("training.job_" + result, kind=kind, session=sid, attempts=attempts, code=values.get("error_code"))
         return result
 
@@ -641,6 +727,7 @@ class IntelligenceEngine:
                 return "skipped", "not_connected"
             raw, source = job_input.get("transcript"), "provider_webhook"
             if raw is None and self.transcript_provider is not None:
+                before_external()
                 raw, source = self.transcript_provider.fetch(sess), "provider_api"  # may raise JobRetry
             norm = normalize_sarvam_transcript(raw)
             t, changed = store_transcript(db, sess, norm, source, job_input.get("interaction_id") or sess.provider_session_id,
@@ -741,6 +828,7 @@ class IntelligenceEngine:
                 return "skipped", "budget_exhausted"
             db.add(row)
             try:
+                dispatch_marker(db, inflight=False)
                 db.commit()
             except IntegrityError:
                 db.rollback()
@@ -774,12 +862,23 @@ class IntelligenceEngine:
         system, user = build_prompt(version, scenario, turns)
         started = time.monotonic()
         try:
+            before_external()
+            mark_dispatch_started()
+            before_external()
             if hasattr(ev, "evaluate_metered"):
                 raw, usage = ev.evaluate_metered(system, user, OUTPUT_SCHEMA)
             else:
                 raw, usage = ev.evaluate(system, user, OUTPUT_SCHEMA), None
         except EvaluatorError as e:
+            # Only explicit, received rejection/validation outcomes can be retried;
+            # timeout, lost connection and 5xx retain the durable ambiguity marker.
+            if e.code in {"evaluator_rate_limited", "evaluator_auth", "evaluator_rejected", "invalid_output", "output_truncated"}:
+                with SessionLocal() as resolved:
+                    dispatch_marker(resolved, inflight=False)
+                    resolved.commit()
             self._meter(sess, version, e.code, getattr(e, "usage", None), started)
+            if e.code not in {"evaluator_rate_limited", "evaluator_auth", "evaluator_rejected", "invalid_output", "output_truncated"}:
+                raise JobRetry(e.code, "External acceptance unresolved")
             if e.retryable and used + 1 < self.s.evaluation_max_calls_per_session:
                 raise JobRetry(e.code, str(e), e.retry_after)
             return TrainingEvaluation(**base, status="failed", criterion_results=[], evidence=[], feedback={},
@@ -787,6 +886,9 @@ class IntelligenceEngine:
         try:
             v = validate_output(raw, version, turns)
         except InvalidEvaluatorOutput as e:
+            with SessionLocal() as resolved:
+                dispatch_marker(resolved, inflight=False)
+                resolved.commit()
             self._meter(sess, version, "invalid_output", usage, started)
             if used + 1 < self.s.evaluation_max_calls_per_session:
                 raise JobRetry("invalid_output", str(e))
@@ -806,6 +908,7 @@ class IntelligenceEngine:
     def _job_recording(self, session_id: str, job_input: dict, attempts: int) -> tuple[str, str | None]:
         if self.recordings is None:
             return "skipped", "recordings_off"
+        before_external()
         return self.recordings.copy_for_session(session_id, job_input)
 
     # ---------- reconciliation ----------
@@ -823,6 +926,7 @@ class IntelligenceEngine:
                 return "skipped", "missing_attempt_id"
         if self.attempts_provider is None:
             raise JobRetry("lookup_not_configured", "Provider call lookup is not configured.")
+        before_external()
         found = self.attempts_provider.find_attempt(sess)  # may raise JobRetry (rate limit, 5xx, not yet visible)
         if found is None:
             raise JobRetry("attempt_not_found", "The provider has no record of this attempt yet.")

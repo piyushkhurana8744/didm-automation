@@ -77,6 +77,15 @@ def config_problems(s) -> list[dict]:
 
 
 def readiness(s, scheduler=None, webhooks=None, store=None, store_problem=None) -> dict:
+    from ..db_runtime import DatabaseUnavailable, MaintenanceActive, check_traffic
+    try:
+        check_traffic(s)
+        from ..db import _engine
+        if _engine is None:
+            raise DatabaseUnavailable()
+        _engine._didm_circuit.check()
+    except (DatabaseUnavailable, MaintenanceActive):
+        return {"ok": False, "database": "disabled", "schema": {"up_to_date": False}}
     checks = {}
     ok = True
     try:

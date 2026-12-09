@@ -633,11 +633,11 @@ class EvaluationJob(Base):
     session_id = Column(String(36), ForeignKey("training_sessions.id"), nullable=False)
     kind = Column(String(20), nullable=False)
     status = Column(String(20), nullable=False, default="queued")
-    attempts = Column(Integer, nullable=False, default=0)
+    attempts = Column(Integer, nullable=False, default=0)  # monotonic claim generation; NEVER reset
     max_attempts = Column(Integer, nullable=False, default=6)
     next_attempt_at = Column(DateTime, nullable=False, default=utcnow)
     locked_until = Column(DateTime, nullable=True)
-    job_input = Column(JSON, nullable=False, default=dict)  # provider data waiting to be imported; cleared after
+    job_input = Column(JSON, nullable=False, default=dict)  # also durable retry base / external-dispatch ambiguity marker
     error_code = Column(String(60), nullable=True)
     last_error = Column(String(300), nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)

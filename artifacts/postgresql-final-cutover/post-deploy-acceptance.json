@@ -1,0 +1,39 @@
+{
+  "owner": {
+    "login_status": 200,
+    "has_session_cookie": true,
+    "has_csrf_cookie": true,
+    "me_status": 200,
+    "me_email": "didmorg@didm.in",
+    "orgs_count": 1,
+    "agents_status": 200,
+    "agents_total": 13,
+    "calling_campaign_status": 200,
+    "campaign_mode": "test",
+    "campaign_calls_count": 100,
+    "campaign_agents_count": 12,
+    "my_agents_status": 200,
+    "my_agents_count": 7,
+    "logout_without_csrf_status": 403,
+    "logout_with_csrf_status": 200,
+    "me_after_logout_status": 401
+  },
+  "trainee": {
+    "login_status": 200,
+    "has_session_cookie": true,
+    "has_csrf_cookie": true,
+    "me_status": 200,
+    "me_email": "demotrainee@didm.in",
+    "orgs_count": 1,
+    "agents_status": 403,
+    "calling_campaign_status": 200,
+    "campaign_mode": "test",
+    "campaign_calls_count": 100,
+    "campaign_agents_count": 4,
+    "my_agents_status": 200,
+    "my_agents_count": 4,
+    "logout_without_csrf_status": 403,
+    "logout_with_csrf_status": 200,
+    "me_after_logout_status": 401
+  }
+}

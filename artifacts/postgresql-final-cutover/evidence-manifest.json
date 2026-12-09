@@ -1,0 +1,13 @@
+{
+  "verified_at_utc": "2026-12-03T11:25:28.283725+00:00",
+  "scope": "point-in-time; write quiescence not verified",
+  "files": {
+    "POSTGRESQL_FINAL_CUTOVER_ACCEPTED_CONSTRAINTS.json": "6294407e6cb41609714ac155009c03418aaf985ae4cc5ae6409c9817c035938f",
+    "artifacts/postgresql-final-cutover/accepted-final-parity.json": "b16bb11940e687f420364c423fa824f2aa5a851c58ae3f44a11e38e46fe51024",
+    "artifacts/postgresql-final-cutover/artifact-verification.json": "5532fd886156f3b2db0d87e8c530c376ce80a8df0063ee477bf5570c67f33299",
+    "artifacts/postgresql-final-cutover/backup-verification.json": "db3a7dd98f2f419f3ba4ea7825a27af50ec07c66955e3103a802f82c4f03fa58",
+    "artifacts/postgresql-final-cutover/driver-verification.json": "2258c89f660b964bf56c14d4594577205f1002e343781592b29f644121d75f66",
+    "artifacts/postgresql-final-cutover/owner-reviewed-parity-evidence.json": "aa80705cb0d9b7e10c268a179744d19d50b923a566bb743ab4742ea23f20219a",
+    "artifacts/postgresql-final-cutover/precutover-readiness.json": "cbf0319dac87f4ac2f7882c7187c085d316fa5f5e513145a3465dffe7515e1fc"
+  }
+}

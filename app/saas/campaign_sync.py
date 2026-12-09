@@ -23,7 +23,7 @@ class CampaignSync:
         with SessionLocal() as db:
             rows = db.execute(select(CallAttempt, Batch).join(Batch, CallAttempt.batch_id == Batch.id)
                 .where(CallAttempt.dry_run.is_(False), CallAttempt.attempt_id.is_not(None),
-                       Batch.provider_app_id.is_not(None), CallAttempt.state.in_(("calling", "stuck", "done")),
+                       Batch.provider_app_id.is_not(None), CallAttempt.state.in_(("calling", "stuck", "uncertain", "done")),
                        CallAttempt.started_at > now - timedelta(hours=24))
                 .order_by(CallAttempt.started_at.desc()).limit(20)).all()
         for call, batch in rows:

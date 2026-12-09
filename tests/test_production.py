@@ -264,7 +264,7 @@ def test_invalid_output_stops_at_the_per_session_call_cap(ti):
     assert ev["status"] == "failed" and ev["overall_score"] is None
 
 
-def test_retryable_errors_also_count_toward_the_cap(ti):
+def test_ambiguous_evaluator_errors_quarantine_before_the_cap(ti):
     a = ti.a
     ti.settings.evaluation_max_calls_per_session = 3
 
@@ -274,10 +274,11 @@ def test_retryable_errors_also_count_toward_the_cap(ti):
     sid = finished_session(ti, a, a.t1)
     for i in range(10):
         run(ti, now=utcnow() + timedelta(hours=7 * (i + 1)))
-    assert len(ti.intel.evaluator.calls) == 3
+    assert len(ti.intel.evaluator.calls) == 1
     with SessionLocal() as db:
-        ev = db.scalars(select(TrainingEvaluation).where(TrainingEvaluation.session_id == sid)).one()
-        assert ev.status == "failed" and ev.error_code == "evaluator_error"
+        job = db.scalars(select(EvaluationJob).where(EvaluationJob.session_id == sid, EvaluationJob.kind == "evaluation")).one()
+        assert job.status == "dead" and job.error_code == "dispatch_uncertain"
+        assert db.scalars(select(TrainingEvaluation).where(TrainingEvaluation.session_id == sid)).first() is None
 
 
 def test_monthly_call_budget_skips_evaluation_and_says_why(ti):
@@ -721,14 +722,13 @@ def test_end_to_end_webhook_auth_and_attempt_correlation(e2e):
     assert row(sid).status == "completed"
 
 
-def test_end_to_end_start_retry_timeout_and_late_reconciliation(e2e):
+def test_end_to_end_single_attempt_timeout_and_late_reconciliation(e2e):
     w, a = e2e, e2e.a
-    w.fake.fail_outbound = [503]  # one server error, then the retry succeeds
     sid = start(a, a.t1).json()["id"]
     assert row(sid).status == "connecting" and len(w.fake.outbounds) == 1
     w.fake.deliver(w, w.fake.outbounds[-1], status="connected", duration=40)
-    # The start request times out on every try: the session fails and capacity is released
-    w.fake.fail_outbound = ["timeout"] * 3
+    # One ambiguous start request; never retry without acceptance evidence.
+    w.fake.fail_outbound = ["timeout"]
     sid2 = start(a, a.t2).json()["id"]
     s2 = row(sid2)
     assert s2.status == "failed" and s2.failure_code == "provider_unreachable"

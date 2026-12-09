@@ -1,9 +1,10 @@
 """Connections to Google Sheets, Sarvam, Veblika and email.
 
-Each external call retries on network errors and 5xx responses, so a short
-outage does not lose a call result or a WhatsApp message.
+Read-only requests may retry. Dispatch requests are single-attempt because a
+transport failure or 5xx response may follow external acceptance.
 """
 import logging
+import hashlib
 import smtplib
 import time
 from dataclasses import dataclass
@@ -21,9 +22,13 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
 def request_with_retry(client: httpx.Client, method: str, url: str, tries: int = 3, **kwargs) -> httpx.Response:
+    from .db_runtime import check_traffic
+    check_traffic()
     last_exc = None
     for i in range(tries):
         try:
+            from .worker_runtime import before_external
+            before_external()
             resp = client.request(method, url, **kwargs)
             if resp.status_code not in RETRY_STATUSES or i == tries - 1:
                 return resp
@@ -137,10 +142,10 @@ class Sarvam:
         if api_key.lower().startswith("bearer "):
             api_key = api_key[7:].strip()
         try:
-            resp = request_with_retry(self.client, "POST", url, json=body,
+            resp = request_with_retry(self.client, "POST", url, tries=1, json=body,
                                       headers={"X-API-Key": api_key})
         except httpx.TransportError as exc:
-            return {"ok": False, "status_code": None, "attempt_id": None, "error": f"network: {exc}"}
+            return {"ok": False, "status_code": None, "attempt_id": None, "error": "transport failure; acceptance unknown"}
         data = _json(resp)
         ok = 200 <= resp.status_code < 300 and bool(data.get("attempt_id"))
         err = None if ok else str(data.get("error") or data or resp.text)[:500]
@@ -180,6 +185,29 @@ class SarvamWebAuth:
         return {"url": data["url"], "reference_id": data.get("reference_id"), "ttl_seconds": self.URL_TTL_SECONDS}
 
 
+def _opaque_reference(label, value):
+    """Correlation evidence only, never proof of delivery or an idempotency key."""
+    if not isinstance(value, (str, int)) or isinstance(value, bool) or not str(value):
+        return None
+    value = f"{label}:{value}"
+    return value if len(value) <= 200 else "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+
+
+def _message_reference(data, response):
+    # Retain opaque identifiers IF returned. No status endpoint or undocumented
+    # lookup semantics are inferred from these field names.
+    for name in ("message_id", "messageId", "id"):
+        reference = _opaque_reference(name, data.get(name))
+        if reference:
+            return reference
+    messages = data.get("messages")
+    if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+        reference = _opaque_reference("messages.id", messages[0].get("id"))
+        if reference:
+            return reference
+    return _opaque_reference("x-request-id", response.headers.get("x-request-id"))
+
+
 class Veblika:
     def __init__(self, settings: Settings, client: httpx.Client | None = None):
         self.s = settings
@@ -203,25 +231,27 @@ class Veblika:
         else:
             headers[s.veblika_auth_name] = s.veblika_api_key
         try:
-            resp = request_with_retry(self.client, "GET", s.veblika_url, params=params, headers=headers)
+            resp = request_with_retry(self.client, "GET", s.veblika_url, tries=1, params=params, headers=headers)
         except httpx.TransportError as exc:
-            return {"ok": False, "status_code": None, "error": f"network: {exc}"}
+            return {"ok": False, "status_code": None, "error": "transport failure; acceptance unknown"}
         data = _json(resp)
-        ok = resp.status_code == 200
-        return {"ok": ok, "status_code": resp.status_code,
-                "error": None if ok else str(data.get("message") or resp.text)[:300]}
+        ok = resp.status_code == 200 and data.get("status") != "error"
+        return {"ok": ok, "provider_reference": _message_reference(data, resp),
+                "provider_request_reference": _opaque_reference("x-request-id", resp.headers.get("x-request-id")), "status_code": resp.status_code,
+                "error": None if ok else "provider response; acceptance unconfirmed"}
 
 
     def _send_via_make(self, params: dict) -> dict:
         try:
-            resp = request_with_retry(self.client, "POST", self.s.veblika_make_hook_url,
+            resp = request_with_retry(self.client, "POST", self.s.veblika_make_hook_url, tries=1,
                                       json={"query": urlencode(params), "to": params.get("to", "")})
         except httpx.TransportError as exc:
-            return {"ok": False, "status_code": None, "error": f"network: {exc}"}
+            return {"ok": False, "status_code": None, "error": "transport failure; acceptance unknown"}
         data = _json(resp)
         ok = resp.status_code == 200 and data.get("status") != "error"
-        return {"ok": ok, "status_code": resp.status_code,
-                "error": None if ok else str(data.get("message") or resp.text)[:300]}
+        return {"ok": ok, "provider_reference": _message_reference(data, resp),
+                "provider_request_reference": _opaque_reference("x-request-id", resp.headers.get("x-request-id")), "status_code": resp.status_code,
+                "error": None if ok else "provider response; acceptance unconfirmed"}
 
 
 class Mailer:
@@ -237,6 +267,10 @@ class Mailer:
         return self.send_to(self.s.alert_email_to, subject, body)
 
     def send_to(self, to: str, subject: str, body: str) -> bool:
+        from .db_runtime import check_traffic
+        check_traffic(self.s)
+        from .worker_runtime import before_external
+        before_external()
         """One email to one address, e.g. an invitation or a password reset."""
         if not self.enabled:
             log.info("email not configured, skipped: %s", subject)

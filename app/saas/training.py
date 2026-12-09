@@ -300,12 +300,12 @@ class TrainingEngine:
         org_training = (org.settings or {}).get("training") or {}
         configured_name_variable = str(org_training.get("sarvam_name_variable") or "").strip()
         configured_context_variable = str(org_training.get("sarvam_context_variable") or "").strip()
-        # The first UI rollout suggested this alias before existing Sarvam agents were inventoried.
-        # Those agents expose `lead_note`; normalize the stale value when the local schema cannot
-        # prove that the temporary alias really exists.
-        if (configured_context_variable == "trainee_training_context"
-                and "trainee_training_context" not in schema_names):
-            configured_context_variable = "lead_note"
+        # Our Sarvam agents declare `detail_note` as the instruction/context input. Use it by default,
+        # and map the old, undeclared `lead_note` name to it (Sarvam rejects undeclared variables).
+        if configured_context_variable in ("", "lead_note"):
+            configured_context_variable = "detail_note"
+        # Context variable names belong to the hosted agent, not to Sarvam globally. Preserve an
+        # owner's exact mapping even when the local schema is stale; never invent a replacement.
         runtime_identity = ({configured_name_variable: user_name} if configured_name_variable
                             else runtime_identity_variables(schema_names, user_name, ent.agent.name))
         if schema_names and (not configured_name_variable or configured_name_variable in schema_names):
@@ -500,14 +500,22 @@ class TrainingEngine:
             metadata = {"kind": "training", "session_id": sess.id, "org_id": sess.organization_id,
                         "sig": webhook_signature(s.training_webhook_secret, sess.id, sess.organization_id)}
             url = f"{s.public_base_url}/webhooks/sarvam-training/{s.training_webhook_secret}"
+            variables = dict(sess.resolved_variables or {})
+            # The preparing claim is already durable; release the read transaction before TCP I/O.
+            db.commit()
+            from ..db_runtime import check_traffic
+            check_traffic(self.s)
             try:
-                res = self.sarvam.start_call(phone, dict(sess.resolved_variables or {}), metadata,
+                from ..worker_runtime import before_external
+                before_external()
+                res = self.sarvam.start_call(phone, variables, metadata,
                                              target=target, webhook_url=url)
             except Exception as exc:
                 log.exception("training call start crashed session=%s", sess.id)
                 return self._fail(db, sess, "provider_unreachable", type(exc).__name__)
             if not res.get("ok"):
-                code = "provider_unreachable" if res.get("status_code") is None else "provider_rejected"
+                status_code = res.get("status_code")
+                code = "provider_unreachable" if status_code is None or status_code >= 500 or 200 <= status_code < 300 else "provider_rejected"
                 slog("training.provider_error", session=sess.id, code=code, http=res.get("status_code"))
                 return self._fail(db, sess, code, f"Sarvam answered {res.get('status_code')}: "
                                                   f"{str(res.get('error') or '')[:300]}")

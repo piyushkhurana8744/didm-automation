@@ -1,5 +1,7 @@
 """Database: every call, WhatsApp message, batch and alert is recorded here."""
 from datetime import datetime, timezone
+from hashlib import sha256
+from threading import RLock
 
 from sqlalchemy import (JSON, Boolean, Column, DateTime, Integer, String, Text,
                         UniqueConstraint, create_engine, event)
@@ -110,7 +112,7 @@ class WhatsAppClaim(Base):
     id = Column(Integer, primary_key=True)
     phone = Column(String(20))
     kind = Column(String(100))  # "followup" or the event template name
-    state = Column(String(10))  # sending | sent | failed
+    state = Column(String(10))  # sending | sent | failed (confirmed) | uncertain (quarantined)
     updated_at = Column(DateTime, default=utcnow)
 
 
@@ -122,6 +124,7 @@ class Setting(Base):
 
 
 _engine = None
+_engine_lock = RLock()
 SessionLocal = sessionmaker(expire_on_commit=False)
 
 
@@ -133,19 +136,84 @@ def normalize_url(url: str) -> str:
     return url
 
 
-def make_engine(url: str):
-    url = normalize_url(url)
-    if url.startswith("sqlite"):
+def make_engine(url: str, *, settings=None, operator=False, pool_config=None):
+    from .db_runtime import (DatabaseUnavailable, PoolConfig, category,
+                             check_traffic, connection_policy, connection_circuit)
+    policy_env = getattr(settings, "runtime_environment", None)
+    parsed, connect_args = connection_policy(url, env=policy_env, operator=operator)
+    pool = pool_config or PoolConfig.load()
+    if parsed.drivername == "sqlite":
         kwargs = {"connect_args": {"check_same_thread": False}}
     else:
-        # One web process with worker threads and the scheduler: keep well inside the database's
-        # connection limit (DB_POOL_SIZE + DB_MAX_OVERFLOW per process)
-        import os
-        kwargs = {"pool_pre_ping": True, "pool_size": int(os.getenv("DB_POOL_SIZE") or 5),
-                  "max_overflow": int(os.getenv("DB_MAX_OVERFLOW") or 5), "pool_recycle": 1800}
-    engine = create_engine(url, **kwargs)
-    if url.startswith("sqlite"):
-        # SQLite otherwise accepts rows that PostgreSQL correctly rejects, masking tenant/FK bugs in CI.
+        kwargs = dict(pool_pre_ping=True, pool_size=pool.size, max_overflow=pool.overflow,
+                      pool_timeout=pool.timeout, pool_recycle=pool.recycle,
+                      connect_args=connect_args, hide_parameters=True)
+    engine = create_engine(parsed, **kwargs)
+    engine._didm_halted = False
+    engine._didm_records = set()
+    engine._didm_records_lock = RLock()
+
+    @event.listens_for(engine, "connect")
+    def _track_connection(dbapi_connection, record):
+        with engine._didm_records_lock:
+            engine._didm_records.add(record)
+
+    @event.listens_for(engine, "close")
+    def _untrack_connection(dbapi_connection, record):
+        with engine._didm_records_lock:
+            engine._didm_records.discard(record)
+
+    engine._didm_pool_config = pool
+    engine._didm_settings = settings
+    engine._didm_circuit = connection_circuit(parsed, connect_args)
+
+    def allowed():
+        from .worker_runtime import check_work_allowed
+        from .db_runtime import MaintenanceActive
+        if engine._didm_halted:
+            raise MaintenanceActive()
+        check_work_allowed(check_owner=False)
+        if not operator:
+            check_traffic(settings)
+        engine._didm_circuit.check()
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _guard_sql(conn, cursor, statement, parameters, context, executemany):
+        allowed()
+
+    @event.listens_for(engine, "commit")
+    def _guard_commit(conn):
+        allowed()
+
+    @event.listens_for(engine, "do_connect")
+    def _connect(dialect, record, args, kwargs):
+        # Serialize first attempts, so parallel cold-start threads cannot all fail auth.
+        with engine._didm_circuit.connect_lock:
+            allowed()
+            try:
+                raw = dialect.loaded_dbapi.connect(*args, **kwargs)
+                try:
+                    allowed()  # shutdown may have begun while connect was pending
+                except BaseException:
+                    raw.close()
+                    raise
+                return raw
+            except Exception as exc:
+                kind = category(exc)
+                if kind == "transaction":
+                    kind = "connection_lost"
+                engine._didm_circuit.fail(kind)
+                raise DatabaseUnavailable(kind) from None
+
+    @event.listens_for(engine, "handle_error", retval=True)
+    def _error(context):
+        kind = category(context.original_exception)
+        engine._didm_circuit.fail(kind)
+        # Preserve expected constraint/transaction errors for existing business handlers.
+        if kind in {"authentication", "tls", "connection_lost", "connection_timeout"}:
+            return DatabaseUnavailable(kind)
+
+    if parsed.drivername == "sqlite":
         @event.listens_for(engine, "connect")
         def _sqlite_foreign_keys(dbapi_connection, connection_record):
             cursor = dbapi_connection.cursor()
@@ -154,19 +222,73 @@ def make_engine(url: str):
     return engine
 
 
-def init_db(url: str, migrate: bool = True):
-    """Connects and brings the schema up to date with the Alembic migrations in migrations/.
+def halt_engine(engine):
+    """Close this process's tracked sockets, including checked-out ones, on shutdown.
 
-    The first migration only creates the original tables if they are missing, so a database
-    that was set up by the old create_all keeps all its rows.
+    Mark halted before invalidating: old sessions cannot silently reconnect.
     """
+    from sqlalchemy.engine import Engine
+    if isinstance(engine, Engine) and hasattr(engine, "_didm_records_lock"):
+        engine._didm_halted = True
+        with engine._didm_records_lock:
+            records = list(engine._didm_records)
+        failure = False
+        for record in records:
+            try:
+                record.invalidate()
+            except Exception:
+                failure = True
+        engine.dispose()
+        if failure:
+            raise RuntimeError("Database pool cleanup incomplete") from None
+    else:
+        engine.dispose()
+
+
+def _dispose_db(expected=None):
+    """Call only after this process's requests/jobs have drained."""
     global _engine
-    _engine = make_engine(url)
-    if migrate:
-        from .migrate import upgrade_head
-        upgrade_head(_engine)
+    if _engine is not None and (expected is None or expected is _engine):
+        halt_engine(_engine)
+        _engine = None
+        SessionLocal.configure(bind=None)
+
+
+def _initialize_db(url: str, migrate: bool = True, *, settings=None):
+    global _engine
+    from .db_runtime import DatabaseConfigurationError, PoolConfig, environment
+    env = getattr(settings, "runtime_environment", None) or environment()
+    if env == "production" and migrate:
+        raise DatabaseConfigurationError("Production migrations require the explicit operator command.")
+    if (_engine is not None and getattr(_engine, "_didm_source_key", None) == sha256(url.encode()).digest()
+            and _engine._didm_settings is settings and not migrate
+            and _engine._didm_pool_config == PoolConfig.load()):
+        return _engine
+    new_engine = make_engine(url, settings=settings)
+    new_engine._didm_source_key = sha256(url.encode()).digest()
+    try:
+        if migrate:
+            from .migrate import upgrade_head
+            upgrade_head(new_engine)
+    except BaseException:
+        new_engine.dispose()
+        raise
+    previous = _engine
+    _engine = new_engine
     SessionLocal.configure(bind=_engine)
+    if previous is not None:
+        previous.dispose()
     return _engine
+
+
+def init_db(url: str, migrate: bool = True, *, settings=None):
+    with _engine_lock:
+        return _initialize_db(url, migrate, settings=settings)
+
+
+def dispose_db(expected=None):
+    with _engine_lock:
+        _dispose_db(expected)
 
 
 def get_flag(session, key: str, default: str = "") -> str:
