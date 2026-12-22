@@ -5,6 +5,7 @@ import { api, errorMessage, seg } from '@/lib/api';
 import { APP_ID_RE, CHANNEL_LABELS, CHANNELS, channelList, orgPath } from '@/lib/agents';
 import { capitalize, formatDateTime } from '@/lib/format';
 import type { Agent, AgentDetail, Channel } from '@/lib/types';
+import { useLoad } from '@/lib/useLoad';
 import { Button } from '../Button';
 import { CheckboxField, FormError, FormSuccess, TextAreaField, TextField } from '../Field';
 
@@ -101,6 +102,66 @@ function EditAgentForm({ orgId, agent, onSaved }: { orgId: string; agent: AgentD
   );
 }
 
+function ContextVariableForm({ orgId, agentId, canManage }: { orgId: string; agentId: string; canManage: boolean }) {
+  const path = orgPath(orgId, `/agents/${seg(agentId)}/training/context-variable`);
+  const { data, reload } = useLoad(() => api.get<{ name: string; effective: string }>(path), `${orgId}|${agentId}|ctxvar`);
+  const [value, setValue] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = value ?? data?.name ?? '';
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setFormError(null);
+    setSaved(null);
+    const name = current.trim();
+    if (name && !/^[a-z_][a-z0-9_]{0,63}$/.test(name)) {
+      setFormError('Use lower-case letters, digits and underscores.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.put(path, { name });
+      setValue(null);
+      reload();
+      setSaved('Saved.');
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel" aria-labelledby="overview-ctxvar">
+      <h2 id="overview-ctxvar" className="panel-title">
+        Instructions variable
+      </h2>
+      <p className="muted">
+        Personal instructions and uploaded material go to this Sarvam variable when a call starts. Now in use:{' '}
+        <span className="mono">{data?.effective ?? '…'}</span>. Leave it empty to use the organization default. If Sarvam
+        rejects the name, DIDM tries detail_note and lead_note itself and remembers the one that works.
+      </p>
+      {canManage && (
+        <form onSubmit={onSubmit} noValidate className="form">
+          <FormError message={formError} />
+          <FormSuccess message={saved} />
+          <TextField
+            label="Sarvam variable for instructions"
+            value={current}
+            placeholder="detail_note or lead_note"
+            onChange={(e) => setValue(e.target.value)}
+          />
+          <Button type="submit" busy={busy} disabled={current.trim() === (data?.name ?? '')}>
+            Save
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 export function AgentOverview({
   orgId,
   agent,
@@ -169,6 +230,7 @@ export function AgentOverview({
         </dl>
         {agent.description && <p className="break" style={{ whiteSpace: 'pre-wrap' }}>{agent.description}</p>}
       </section>
+      <ContextVariableForm orgId={orgId} agentId={agent.id} canManage={canManage} />
       {canManage && (
         <section className="panel" aria-labelledby="overview-edit">
           <h2 id="overview-edit" className="panel-title">

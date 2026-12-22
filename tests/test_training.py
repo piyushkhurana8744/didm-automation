@@ -225,6 +225,44 @@ def test_context_mapping_preserves_exact_name_with_stale_local_schema(tw, contex
     assert "lead_note" not in variables
 
 
+def test_context_variable_learned_from_sarvam_rejection_and_set_per_agent(tw):
+    a = tw.a
+    csrf = {"X-CSRF-Token": a.owner.c.cookies.get("didm_csrf")}
+    ctx_path = f"{a.base}/agents/{a.agent}/training/context-variable"
+    assert a.owner.get(ctx_path).json() == {"name": "", "effective": "detail_note"}
+    trainee_csrf = {"X-CSRF-Token": a.t1.c.cookies.get("didm_csrf")}
+    assert a.t1.c.post(f"{a.base}/my/agents/{a.agent}/training-profile/text",
+                       json={"title": "Note", "text": "Check the spam folder."},
+                       headers=trainee_csrf).status_code == 201
+
+    # This agent declares lead_note, not detail_note: Sarvam rejects the first try and names it.
+    original = tw.eng.sarvam.start_call
+
+    def picky(phone, variables, metadata, target=None, webhook_url=None):
+        if "detail_note" in variables:
+            tw.eng.sarvam.calls.append({"variables": variables})
+            return {"ok": False, "status_code": 422, "attempt_id": None,
+                    "error": "{'details': \"Agent variables '{'detail_note'}' not found in agent variables of app 'X'\"}"}
+        return original(phone, variables, metadata, target=target, webhook_url=webhook_url)
+
+    tw.eng.sarvam.start_call = picky
+    try:
+        response = start(a, a.t1)
+        assert response.status_code == 201, response.text
+        variables = tw.eng.sarvam.calls[-1]["variables"]
+        assert "Check the spam folder." in variables["lead_note"] and "detail_note" not in variables
+        assert row(response.json()["id"]).status != "failed"
+        # Remembered for this agent, so the next call goes straight to lead_note.
+        assert a.owner.get(ctx_path).json() == {"name": "lead_note", "effective": "lead_note"}
+    finally:
+        tw.eng.sarvam.start_call = original
+
+    # An owner can set it by hand, and a trainee cannot.
+    assert a.owner.c.put(ctx_path, json={"name": "detail_note"}, headers=csrf).json()["effective"] == "detail_note"
+    assert a.t1.c.put(ctx_path, json={"name": "x"}, headers=trainee_csrf).status_code == 403
+    assert a.owner.c.put(ctx_path, json={"name": "Bad Name"}, headers=csrf).status_code == 422
+
+
 def test_new_published_version_does_not_change_existing_session(tw):
     a = tw.a
     sid = start(a, a.t1).json()["id"]

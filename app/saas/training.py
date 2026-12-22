@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -51,6 +52,58 @@ def personal_training_context(profile, limit: int = 12_000) -> str:
         priority = "NEWEST SOURCE — USE THIS ON CONFLICT" if position == 0 else "OLDER SUPPORTING SOURCE"
         parts.append(f"SOURCE PRIORITY: {priority}\nSOURCE: {title}\nSOURCE TYPE: {kind}\nCONTENT:\n{value}")
     return "\n\n---\n\n".join(parts)[:limit]
+
+
+# Names our hosted Sarvam agents use for the personal instructions/material. Different agents declare
+# different ones; when Sarvam rejects one, the call is retried with the next and the winner is remembered.
+CONTEXT_VARIABLE_CANDIDATES = ("detail_note", "lead_note")
+_CONTEXT_ALIASES = set(CONTEXT_VARIABLE_CANDIDATES) | {"trainee_training_context", "user_training_context"}
+_UNDECLARED_RE = re.compile(r"Agent variables '\{(.*?)\}' not found")
+
+
+def agent_context_variable(org, agent_id: str) -> str:
+    """The variable that carries personal context for this agent: the per-agent setting (set by an owner
+    or learned from Sarvam), else the organization-wide setting, else detail_note."""
+    training = (org.settings or {}).get("training") or {}
+    per_agent = training.get("agent_context_variables") or {}
+    return (str(per_agent.get(agent_id) or "").strip()
+            or str(training.get("sarvam_context_variable") or "").strip()
+            or CONTEXT_VARIABLE_CANDIDATES[0])
+
+
+def set_agent_context_variable(org, agent_id: str, name: str) -> None:
+    settings = dict(org.settings or {})
+    training = dict(settings.get("training") or {})
+    per_agent = dict(training.get("agent_context_variables") or {})
+    if name:
+        per_agent[agent_id] = name
+    else:
+        per_agent.pop(agent_id, None)
+    training["agent_context_variables"] = per_agent
+    settings["training"] = training
+    org.settings = settings
+
+
+def undeclared_variables(error: str | None) -> set[str]:
+    """Names from Sarvam's 422 "Agent variables '{'x', 'y'}' not found in agent variables of app ..."."""
+    m = _UNDECLARED_RE.search(error or "")
+    return set(re.findall(r"'([^']+)'", m.group(1))) if m else set()
+
+
+def repair_variables(variables: dict, rejected: set[str], tried: set[str]) -> tuple[dict, str | None] | None:
+    """Rewrites variables after Sarvam rejected some names: context moves to the next untried candidate,
+    other rejected names are dropped. Returns (new variables, new context name or None), or None when
+    nothing can change."""
+    out = dict(variables)
+    new_context = None
+    for name in rejected & set(out):
+        value = out.pop(name)
+        if name in _CONTEXT_ALIASES:
+            nxt = next((c for c in CONTEXT_VARIABLE_CANDIDATES if c not in tried and c not in rejected
+                        and c not in out), None)
+            if nxt:
+                out[nxt], new_context = value, nxt
+    return (out, new_context) if out != variables else None
 
 
 def runtime_identity_variables(schema_names: set[str], user_name: str, agent_name: str) -> dict:
@@ -299,11 +352,8 @@ class TrainingEngine:
         user_name = (lead_name or "").strip() or (user.name or "").strip() or user.email.split("@", 1)[0]
         org_training = (org.settings or {}).get("training") or {}
         configured_name_variable = str(org_training.get("sarvam_name_variable") or "").strip()
-        configured_context_variable = str(org_training.get("sarvam_context_variable") or "").strip()
-        # Our Sarvam agents declare `detail_note` as the instruction/context input. Use it by default,
-        # and map the old, undeclared `lead_note` name to it (Sarvam rejects undeclared variables).
-        if configured_context_variable in ("", "lead_note"):
-            configured_context_variable = "detail_note"
+        # Per agent (owner-set or learned from Sarvam), else org-wide, else detail_note.
+        configured_context_variable = agent_context_variable(org, ent.agent.id)
         # Context variable names belong to the hosted agent, not to Sarvam globally. Preserve an
         # owner's exact mapping even when the local schema is stale; never invent a replacement.
         runtime_identity = ({configured_name_variable: user_name} if configured_name_variable
@@ -509,6 +559,31 @@ class TrainingEngine:
                 before_external()
                 res = self.sarvam.start_call(phone, variables, metadata,
                                              target=target, webhook_url=url)
+                # Sarvam rejects the whole call when a variable is not declared by the agent, and names
+                # the offenders. Fix the variables (context -> next candidate name, others dropped) and
+                # try again; a 422 means no call was placed, so the retry cannot double-dial.
+                tried = {k for k in variables if k in _CONTEXT_ALIASES}
+                learned = None
+                for _ in range(len(CONTEXT_VARIABLE_CANDIDATES) + 1):
+                    if res.get("ok") or res.get("status_code") != 422:
+                        break
+                    repaired = repair_variables(variables, undeclared_variables(res.get("error")), tried)
+                    if repaired is None:
+                        break
+                    variables, new_context = repaired
+                    if new_context:
+                        tried.add(new_context)
+                        learned = new_context
+                    slog("training.variables_repaired", session=sess.id, context=new_context)
+                    res = self.sarvam.start_call(phone, variables, metadata,
+                                                 target=target, webhook_url=url)
+                if res.get("ok") and learned:
+                    org = db.get(Organization, sess.organization_id)
+                    if org is not None:
+                        set_agent_context_variable(org, sess.agent_id, learned)
+                    db.execute(update(TrainingSession).where(TrainingSession.id == sess.id)
+                               .values(resolved_variables=variables))
+                    db.commit()
             except Exception as exc:
                 log.exception("training call start crashed session=%s", sess.id)
                 return self._fail(db, sess, "provider_unreachable", type(exc).__name__)
