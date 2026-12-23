@@ -8,6 +8,7 @@ import { roleLabel } from '@/lib/roles';
 import { useSession } from '@/lib/session';
 import { Menu } from './Menu';
 import { ACCOUNT_ITEMS, NAV_ITEMS, visibleItems, type NavItem } from './nav';
+import { NavIcon } from './NavIcon';
 
 function normalize(path: string): string {
   return path.endsWith('/') ? path : `${path}/`;
@@ -38,7 +39,8 @@ function NavList({ items, pathname, label }: { items: NavItem[]; pathname: strin
           return (
             <li key={item.href}>
               <Link href={item.href} className={current ? 'nav-link nav-link-current' : 'nav-link'} aria-current={current ? 'page' : undefined}>
-                {item.label}
+                <NavIcon href={item.href} />
+                <span className="truncate">{item.label}</span>
               </Link>
             </li>
           );
@@ -171,7 +173,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="visually-hidden">{navOpen ? 'Close menu' : 'Open menu'}</span>
         </button>
         <Link href="/" className="brand">
-          DIDM
+          <span className="brand-mark" aria-hidden="true">D</span>
+          <span className="brand-text">DIDM</span>
         </Link>
         <OrgSwitcher />
         {activeMembership && <span className="role-badge">{roleLabel(activeMembership.role)}</span>}
