@@ -80,3 +80,22 @@ def test_downloadable_sample_is_valid_and_uses_sarvam_lead_name_header():
     assert rejected == []
     assert leads[0]["name"] == "Riya Sharma"
     assert leads[0]["phone"] == "+919810512345"
+
+
+def test_numeric_phone_cells_in_scientific_notation_and_blank_rows_are_read():
+    from io import BytesIO
+    from zipfile import ZipFile
+    from app.excel_leads import parse_excel, sample_excel
+    src = ZipFile(BytesIO(sample_excel()))
+    rows = ('<row r="1"><c r="A1" t="inlineStr"><is><t>lead_name</t></is></c><c r="B1" t="inlineStr"><is><t>phone</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>Himanshi</t></is></c><c r="B2" s="3"><v>8.796703296E9</v></c></row>'
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>Radhika</t></is></c><c r="B3"><v>9355179996.0</v></c></row>'
+            + "".join(f'<row r="{i}"><c r="A{i}" s="2"/></row>' for i in range(4, 40)))
+    sheet = ('<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             f'<sheetData>{rows}</sheetData></worksheet>')
+    out = BytesIO()
+    with ZipFile(out, "w") as dst:
+        for item in src.infolist():
+            dst.writestr(item, sheet if item.filename == "xl/worksheets/sheet1.xml" else src.read(item))
+    leads, rejected = parse_excel(out.getvalue(), max_rows=5)
+    assert [l["phone"] for l in leads] == ["+918796703296", "+919355179996"] and rejected == []

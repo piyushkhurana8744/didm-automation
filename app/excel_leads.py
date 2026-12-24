@@ -93,14 +93,16 @@ def _validate_rows(raw_rows, max_rows):
         raise ValueError("Header row mein naam (lead_name / name / student name) aur phone "
                          "(phone / mobile / contact) columns zaroori hain.")
     accepted, rejected, seen = [], [], set()
+    filled = 0
     for excel_row, values in enumerate(rows, start=2):
-        if excel_row > max_rows + 1:
-            raise ValueError(f"Ek upload mein maximum {max_rows} leads allowed hain.")
         data = {key: str(values[pos] or "").strip() if pos < len(values) else "" for key, pos in mapped.items()}
         extra = {var: str(values[pos] or "").strip() for var, pos in extras.items()
                  if pos < len(values) and str(values[pos] or "").strip()}
         if not any(data.values()) and not extra:
             continue
+        filled += 1
+        if filled > max_rows:
+            raise ValueError(f"Ek upload mein maximum {max_rows} leads allowed hain.")
         if extra:
             data["vars"] = extra
         phone = to_e164(data.get("phone", ""))
@@ -114,6 +116,10 @@ def _validate_rows(raw_rows, max_rows):
         data["phone"], data["call"] = phone, "YES"
         accepted.append(data)
     if not accepted:
+        if rejected:
+            first = rejected[0]
+            raise ValueError(f"Koi valid lead nahi mili. {len(rejected)} row reject hui, "
+                             f"jaise row {first['row']}: {first['reason']}.")
         raise ValueError("Koi valid lead nahi mili.")
     return accepted, rejected
 
@@ -146,7 +152,7 @@ def _xlsx_rows(content: bytes, limit: int) -> list[list[str]]:
                       if r.attrib.get("Id") == first.attrib.get(rel_id))
         path = target.lstrip("/") if target.startswith("/xl/") else "xl/" + target.lstrip("/")
         sheet = ET.fromstring(archive.read(path))
-        result = []
+        result, filled = [], 0
         for row in sheet.iter(ns + "row"):
             values = {}
             for cell in row.iter(ns + "c"):
@@ -162,12 +168,28 @@ def _xlsx_rows(content: bytes, limit: int) -> list[list[str]]:
                     value = shared[int(value)]
                 elif cell.attrib.get("t") == "inlineStr" and inline is not None:
                     value = "".join(n.text or "" for n in inline.iter(ns + "t"))
+                elif cell.attrib.get("t", "n") == "n" and value:
+                    value = _plain_number(value)
                 values[index - 1] = value
             width = max(values, default=-1) + 1
             result.append([values.get(i, "") for i in range(width)])
-            if len(result) > limit:
+            # Formatted-but-empty rows (Google Sheets exports ~1000) don't count towards the limit.
+            if any(str(v).strip() for v in values.values()):
+                filled += 1
+            if filled > limit:
                 raise ValueError("row limit")
         return result
+
+
+def _plain_number(value: str) -> str:
+    """Numeric cells come as '8.796703296E9' or '9810512345.0'; phones need '8796703296'."""
+    try:
+        number = float(value)
+    except ValueError:
+        return value
+    if number.is_integer() and abs(number) < 1e16:
+        return str(int(number))
+    return value
 
 
 def sample_excel() -> bytes:
