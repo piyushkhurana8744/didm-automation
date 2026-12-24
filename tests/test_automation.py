@@ -680,3 +680,41 @@ def test_veblika_can_send_through_make_hook(tmp_path):
     assert res["ok"] and "to=918909240668" in route.calls[0].request.content.decode()
     respx.post("https://hook.example/abc").mock(return_value=httpx.Response(401, json={"message": "bad key"}))
     assert "acceptance unconfirmed" in Veblika(s).send_template("918909240668")["error"]
+
+
+def test_dial_retries_without_variables_the_agent_does_not_declare(env):
+    client, auto, sheet, sarvam, *_ = env([row("Riya", "9810512345", course="LMS")])
+    sheet.extra_variables = lambda _row: {"allocation_date": "1 Jan", "batch_room": "4"}
+    seen = []
+
+    def picky(phone, variables, metadata):
+        seen.append(dict(variables))
+        bad = {k for k in variables if k in ("batch_room", "detail_note")}
+        if bad:
+            names = ", ".join(f"'{k}'" for k in sorted(bad))
+            return {"ok": False, "status_code": 422, "attempt_id": None,
+                    "error": f"Agent variables '{{{names}}}' not found in agent variables of app 'LMS'"}
+        return {"ok": True, "status_code": 200, "attempt_id": "att-1", "error": None}
+
+    sarvam.start_call = picky
+    r = client.post("/admin/dial", json={"count": 1}, headers=H).json()
+    assert r["ok"] and r["dialled_now"] == 1
+    assert seen[0]["allocation_date"] == "1 Jan" and "batch_room" in seen[0]
+    final = seen[-1]
+    assert final["allocation_date"] == "1 Jan" and "batch_room" not in final and "detail_note" not in final
+    assert final["lead_name"] == "Riya" and final["course_name"] == "LMS"
+
+
+def test_excel_headers_aliases_and_extra_columns():
+    from app.excel_leads import _validate_rows, detected_columns
+    leads, rejected = _validate_rows([
+        ["Student Name", "Mobile No", "Course Name", "Remarks", "Allocation Date", "Validity Date"],
+        ["Riya", "9810512345", "LMS", "Bring Aadhaar", "1 Jan 2027", "31 Dec 2027"],
+        ["Bad", "12", "", "", "", ""],
+    ], 100)
+    assert len(leads) == 1 and rejected[0]["reason"] == "Invalid Indian phone number"
+    lead = leads[0]
+    assert lead["name"] == "Riya" and lead["course"] == "LMS" and lead["note"] == "Bring Aadhaar"
+    assert lead["vars"] == {"allocation_date": "1 Jan 2027", "validity_date": "31 Dec 2027"}
+    assert detected_columns(leads) == {"name": True, "phone": True, "course": True, "note": True,
+                                       "extra": ["allocation_date", "validity_date"]}

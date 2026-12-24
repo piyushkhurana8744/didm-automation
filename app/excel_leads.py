@@ -1,4 +1,5 @@
 """Small, durable Excel inbox for the legacy lead dialler."""
+import re
 import uuid
 import csv
 from io import BytesIO, StringIO
@@ -12,12 +13,23 @@ from .db import Batch, CallAttempt, ImportedLead, Setting, SessionLocal, get_fla
 from .leads import COL, to_e164
 
 HEADER_ALIASES = {
-    "lead_name": "name", "lead name": "name", "name": "name", "naam": "name",
-    "phone": "phone", "mobile": "phone",
-    "phone number": "phone", "mobile number": "phone", "number": "phone",
-    "course": "course", "course interest": "course", "source": "source",
-    "city": "city", "note": "note", "notes": "note", "email": "email",
+    "lead_name": "name", "lead name": "name", "name": "name", "naam": "name", "student name": "name",
+    "student_name": "name", "student": "name", "full name": "name", "customer name": "name", "candidate name": "name",
+    "phone": "phone", "mobile": "phone", "phone number": "phone", "mobile number": "phone", "number": "phone",
+    "mobile no": "phone", "mobile no.": "phone", "phone no": "phone", "phone no.": "phone", "contact": "phone",
+    "contact number": "phone", "contact no": "phone", "whatsapp": "phone", "whatsapp number": "phone", "mobileno": "phone",
+    "course": "course", "course interest": "course", "course name": "course", "course_name": "course", "program": "course",
+    "source": "source", "city": "city", "email": "email", "email id": "email", "emailid": "email",
+    "note": "note", "notes": "note", "detail_note": "note", "detail note": "note", "details": "note", "detail": "note",
+    "lead_note": "note", "remarks": "note", "remark": "note", "instructions": "note", "message": "note",
 }
+_VAR_SLUG = re.compile(r"[^a-z0-9]+")
+
+
+def variable_name(header: str) -> str:
+    """Excel header -> Sarvam variable name: 'Allocation Date' -> 'allocation_date'."""
+    name = _VAR_SLUG.sub("_", str(header or "").strip().lower()).strip("_")
+    return name if name and not name[0].isdigit() else ""
 
 SAMPLE_ROWS = [
     ["lead_name", "phone", "course", "source", "city", "note"],
@@ -67,20 +79,30 @@ def _validate_rows(raw_rows, max_rows):
     if not raw_rows:
         raise ValueError("File khaali hai.")
     header, rows = raw_rows[0], raw_rows[1:]
-    mapped = {}
+    mapped, extras = {}, {}
     for i, value in enumerate(header):
         key = HEADER_ALIASES.get(str(value or "").strip().lower())
         if key and key not in mapped:
             mapped[key] = i
+        elif not key:
+            # Any other column (allocation_date, batch_time, ...) is sent to the agent under its own name.
+            var = variable_name(value)
+            if var and var not in extras and var not in ("lead_name", "course_name", "detail_note"):
+                extras[var] = i
     if "name" not in mapped or "phone" not in mapped:
-        raise ValueError("Header row mein lead_name aur phone columns zaroori hain.")
+        raise ValueError("Header row mein naam (lead_name / name / student name) aur phone "
+                         "(phone / mobile / contact) columns zaroori hain.")
     accepted, rejected, seen = [], [], set()
     for excel_row, values in enumerate(rows, start=2):
         if excel_row > max_rows + 1:
             raise ValueError(f"Ek upload mein maximum {max_rows} leads allowed hain.")
         data = {key: str(values[pos] or "").strip() if pos < len(values) else "" for key, pos in mapped.items()}
-        if not any(data.values()):
+        extra = {var: str(values[pos] or "").strip() for var, pos in extras.items()
+                 if pos < len(values) and str(values[pos] or "").strip()}
+        if not any(data.values()) and not extra:
             continue
+        if extra:
+            data["vars"] = extra
         phone = to_e164(data.get("phone", ""))
         if not phone:
             rejected.append({"row": excel_row, "reason": "Invalid Indian phone number"})
@@ -94,6 +116,13 @@ def _validate_rows(raw_rows, max_rows):
     if not accepted:
         raise ValueError("Koi valid lead nahi mili.")
     return accepted, rejected
+
+
+def detected_columns(leads: list[dict]) -> dict:
+    """What the upload will send to the agent, for the confirmation shown after upload."""
+    extra = sorted({k for lead in leads for k in (lead.get("vars") or {})})
+    return {"name": True, "phone": True, "course": any(l.get("course") for l in leads),
+            "note": any(l.get("note") for l in leads), "extra": extra}
 
 
 def _xlsx_rows(content: bytes, limit: int) -> list[list[str]]:
@@ -188,6 +217,16 @@ class DatabaseLeadSheet:
                 return [(r.sheet_row, [data[r.id].get(k, "") for k in COL]) for r in rows]
         return self.fallback.read_rows() if self.fallback else []
 
+    def extra_variables(self, row) -> dict:
+        """Extra Excel columns of one imported row, sent to Sarvam as agent variables."""
+        with SessionLocal() as session:
+            upload_id = self._upload_id(session)
+            if not upload_id:
+                return {}
+            lead = session.scalars(select(ImportedLead).where(
+                ImportedLead.upload_id == upload_id, ImportedLead.sheet_row == row)).first()
+            return dict((lead.data or {}).get("vars") or {}) if lead else {}
+
     def update_row(self, row, updates):
         with SessionLocal() as session:
             upload_id = self._upload_id(session)
@@ -244,7 +283,7 @@ def queue_details(session, automation=None):
     leads = [Lead.from_row(r.sheet_row, [data[r.id].get(k, "") for k in COL]) for r in rows]
     blocked = blocked_numbers(leads)
     entries = []
-    counts = {key: 0 for key in ("waiting", "calling", "completed", "failed", "test", "unavailable")}
+    counts = {key: 0 for key in ("waiting", "calling", "completed", "failed", "test", "unavailable", "uncertain")}
     for row, lead in zip(rows, leads):
         call = calls.get((row.sheet_row, to_e164(lead.phone)))
         eligible = (is_eligible(lead, automation.now_local(), blocked, automation.s.max_attempts,
@@ -283,6 +322,7 @@ def queue_details(session, automation=None):
                     detail = (detail + f" Retry available at {retry_at:%d %b %H:%M} ({automation.s.timezone}).").strip()
         counts[state] += 1
         entries.append({"row": row.sheet_row, "name": lead.name, "phone": lead.phone,
+                        "course": lead.course, "note": lead.note, "vars": (row.data or {}).get("vars") or {},
                         "state": state, "status": label, "eligible": bool(eligible),
                         "detail": detail, "call_id": call.id if call else None,
                         "transcript": bool(call and call.raw_result and (call.raw_result.get("transcript") or call.raw_result.get("interaction_transcript")))})

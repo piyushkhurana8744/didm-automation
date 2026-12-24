@@ -25,7 +25,7 @@ def test_csv_exports_support_common_delimiters_and_encodings(delimiter, encoding
 def test_csv_limits_and_invalid_formats():
     with pytest.raises(ValueError, match="Maximum"):
         parse_upload(b"name,phone\nA,9810512345\nB,9876543210", "leads.csv", max_rows=1)
-    with pytest.raises(ValueError, match="lead_name aur phone"):
+    with pytest.raises(ValueError, match="columns zaroori hain"):
         parse_upload(b"person,address\nA,Delhi", "leads.csv")
     with pytest.raises(ValueError, match="UTF-8"):
         parse_upload(b"\xffbad", "leads.csv")
@@ -65,7 +65,7 @@ def test_excel_parser_accepts_aliases_and_rejects_bad_or_duplicate_numbers():
 
 
 def test_excel_parser_requires_name_and_phone_headers():
-    with pytest.raises(ValueError, match="lead_name aur phone"):
+    with pytest.raises(ValueError, match="columns zaroori hain"):
         parse_excel(workbook([["Person", "Address"], ["Riya", "Delhi"]]))
 
 

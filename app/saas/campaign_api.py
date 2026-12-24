@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..db import Batch, CallAttempt, SessionLocal, get_flag
-from ..excel_leads import parse_upload, sample_excel, save_upload, remove_upload, queue_details
+from ..excel_leads import detected_columns, parse_upload, sample_excel, save_upload, remove_upload, queue_details
 from urllib.parse import unquote
 from ..main import _transcript_text
 from .auth import OrgContext, audit, get_db, org_access
@@ -100,7 +100,7 @@ def build_campaign_router(automation) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         return {"ok": True, "upload_id": upload_id, "accepted": len(leads), "rejected": len(rejected),
-                "rejected_rows": rejected[:100]}
+                "rejected_rows": rejected[:100], "columns": detected_columns(leads)}
 
     @r.delete("/upload")
     def remove(ctx: OrgContext = Depends(campaign_access)):

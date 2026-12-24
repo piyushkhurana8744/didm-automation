@@ -254,9 +254,12 @@ class Automation:
             session.commit()
             self.alert(session, "error", f"Row {lead.row}: could not mark Calling in the sheet, call not placed. {exc}")
             return False
+        # The standard inputs our agents declare, plus any extra Excel columns under their own names
+        # (e.g. allocation_date for LMS). Names an agent does not declare are removed on retry below.
+        extra = getattr(self.sheet, "extra_variables", lambda _row: {})(lead.row)
         variables = {
+            **extra,
             "lead_name": lead.name,
-            # Only the call-start inputs the Sarvam agents declare: lead_name, course_name, detail_note.
             "course_name": lead.course or "digital marketing course",
             "detail_note": lead.note or "",
         }
@@ -269,8 +272,24 @@ class Automation:
             from .worker_runtime import before_external
             before_external()
             try:
-                result = (self.sarvam.start_call(phone, variables, metadata, target=target) if target
-                          else self.sarvam.start_call(phone, variables, metadata))
+                def place(v):
+                    return (self.sarvam.start_call(phone, v, metadata, target=target) if target
+                            else self.sarvam.start_call(phone, v, metadata))
+                result = place(variables)
+                # Sarvam rejects the whole call (HTTP 422, nothing dialled) when a variable is not
+                # declared by the agent, and names it. Drop it (or move the note to lead_note) and retry.
+                from .saas.training import repair_variables, undeclared_variables
+                tried = {"detail_note"}
+                for _ in range(len(variables) + 1):
+                    if result.get("ok") or result.get("status_code") != 422:
+                        break
+                    repaired = repair_variables(variables, undeclared_variables(result.get("error")), tried)
+                    if repaired is None:
+                        break
+                    variables, moved = repaired
+                    if moved:
+                        tried.add(moved)
+                    result = place(variables)
             except Exception:
                 result = {"ok": False, "status_code": None, "attempt_id": None,
                           "error": "acceptance unknown; reconciliation required"}
