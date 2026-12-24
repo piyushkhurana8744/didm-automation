@@ -71,13 +71,15 @@ class Automation:
         dry_run = self.s.dry_run if dry_run is None else dry_run
         if parallel_calls is not None and not 1 <= parallel_calls <= 10:
             return {"ok": False, "reason": "Choose between 1 and 10 simultaneous calls."}
+        # Read this before opening our session: it opens a session of its own, and nesting the two
+        # needs two pool connections at once.
+        excel_queue = getattr(self.sheet, "has_active_import", lambda: False)()
         with self._lock, SessionLocal() as session:
             if self.is_stopped(session):
                 return {"ok": False, "reason": "Stopped. Send resume first."}
             if not self.within_calling_hours():
                 return {"ok": False, "reason": f"Outside calling hours ({self.s.calling_start_hour}:00 to {self.s.calling_end_hour}:00)."}
             if not dry_run:
-                excel_queue = getattr(self.sheet, "has_active_import", lambda: False)()
                 # Database-backed Excel campaigns do not need Google Sheets or WhatsApp. They only
                 # need the Sarvam outbound + result-webhook configuration.
                 if excel_queue:
@@ -109,7 +111,7 @@ class Automation:
             batch_id = batch.id
             if parallel_calls is not None:
                 set_flag(session, f"batch_parallel_{batch_id}", str(parallel_calls))
-            if getattr(self.sheet, "has_active_import", lambda: False)():
+            if excel_queue:
                 set_flag(session, f"batch_file_{batch_id}", get_flag(session, "excel_filename", "Previously uploaded Excel"))
                 set_flag(session, f"batch_upload_{batch_id}", get_flag(session, "active_excel_upload", ""))
         started = self.fill_slots()
@@ -162,6 +164,7 @@ class Automation:
     def fill_slots(self) -> int:
         """Dials leads from the active batch until parallel, daily and batch limits are reached."""
         started = 0
+        excel_queue = getattr(self.sheet, "has_active_import", lambda: False)()
         with self._lock, SessionLocal() as session:
             batch = session.scalars(select(Batch).where(Batch.active.is_(True)).order_by(Batch.id.desc())).first()
             if not batch:
@@ -191,7 +194,6 @@ class Automation:
                     return started
                 # Existing campaigns keep their previous default; new campaigns pin the chosen
                 # concurrency so it survives restarts and never changes an already running batch.
-                excel_queue = getattr(self.sheet, "has_active_import", lambda: False)()
                 slot_limit = int(get_flag(session, f"batch_parallel_{batch.id}",
                                           str(1 if excel_queue else self.s.max_parallel_calls)))
                 if self._in_flight(session) >= slot_limit:

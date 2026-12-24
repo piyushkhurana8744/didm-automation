@@ -46,7 +46,11 @@ def build_campaign_router(automation) -> APIRouter:
 
     @r.get("")
     def status(ctx: OrgContext = Depends(campaign_access), db: Session = Depends(get_db)):
-        agents = available_agents(ctx, db)
+        agents = [({"id": a.id, "name": a.name, "app_id": a.provider_app_id, "channels": list(a.channels or [])},
+                   v.provider_app_version) for a, v in available_agents(ctx, db)]
+        # The pool is small (DB_POOL_SIZE=2 by default). Give this request's connection back before
+        # opening the next one, so one poll never needs two connections at the same time.
+        db.close()
         with SessionLocal() as db:
             queue = queue_details(db, automation)
             stopped = automation.is_stopped(db)
@@ -59,8 +63,8 @@ def build_campaign_router(automation) -> APIRouter:
                        for batch_id in sources}
         return {"mode": "test" if automation.s.dry_run else "live",
                 "queue": queue, "stopped": stopped,
-                "agents": [{"id": a.id, "name": a.name, "app_id": a.provider_app_id,
-                 "app_version": v.provider_app_version} for a, v in agents if "phone" in (a.channels or [])],
+                "agents": [{"id": a["id"], "name": a["name"], "app_id": a["app_id"],
+                 "app_version": version} for a, version in agents if "phone" in a["channels"]],
                 "batch": None if not batch else {"id": batch.id, "requested": batch.requested,
                 "dialled": batch.dialled, "active": batch.active, "note": batch.note,
                 "agent_id": batch.agent_id, "agent_name": batch.agent_name, "parallel_calls": parallel_calls,
@@ -126,6 +130,9 @@ def build_campaign_router(automation) -> APIRouter:
                  "agent_phone": config.get("agent_phone_number") or automation.s.sarvam_agent_phone}
         if not agent["connection_id"] or not agent["agent_phone"]:
             raise HTTPException(409, "Selected agent has no phone connection configuration.")
+        # Release this request's connection: starting a batch opens its own sessions, and holding
+        # this one as well exhausted the 2-connection pool ("Database temporarily unavailable").
+        db.close()
         with automation._lock:
             with SessionLocal() as session:
                 queue = queue_details(session, automation)
