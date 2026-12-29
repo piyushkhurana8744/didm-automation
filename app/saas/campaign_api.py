@@ -1,5 +1,7 @@
 """Cookie-authenticated UI for Excel lead campaigns."""
+from datetime import datetime, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -7,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..db import Batch, CallAttempt, SessionLocal, get_flag
-from ..excel_leads import detected_columns, parse_upload, sample_excel, save_upload, remove_upload, queue_details
+from ..excel_leads import build_workbook, detected_columns, parse_upload, sample_excel, save_upload, remove_upload, queue_details
 from urllib.parse import unquote
 from ..main import _transcript_text
 from .auth import OrgContext, audit, get_db, org_access
@@ -24,6 +26,91 @@ class StartCampaign(BaseModel):
     agent_id: str = ""
     upload_id: str = ""
     mode: Literal["live", "test"] | None = None
+
+
+RESULT_LABELS = {"connected": "Connected", "no_answer": "No answer", "busy": "Busy", "failed": "Failed"}
+
+
+def call_result(call: CallAttempt) -> str:
+    if call.dry_run:
+        return "Test only (no real call)"
+    if call.state == "calling":
+        return "In progress"
+    if call.state == "start_failed":
+        return "Could not start"
+    if call.state == "stuck":
+        return "Result not received"
+    if call.state == "uncertain":
+        return "Needs review"
+    if call.state == "done":
+        return RESULT_LABELS.get(call.status or "", (call.status or "Ended").replace("_", " ").capitalize())
+    return "Stopped"
+
+
+def campaign_summary_workbook(session, automation, max_calls: int = 5000) -> tuple[bytes, str]:
+    """Overview + Leads (current upload) + Calls (history) as one Excel file."""
+    try:
+        tz = ZoneInfo(automation.s.timezone)
+    except Exception:
+        tz = timezone.utc
+
+    def when(dt):
+        return "" if not dt else dt.replace(tzinfo=timezone.utc).astimezone(tz).strftime("%d %b %Y %H:%M")
+
+    queue = queue_details(session, automation)
+    calls = session.scalars(select(CallAttempt).order_by(CallAttempt.id.desc()).limit(max_calls)).all()
+    batches = {b.id: b for b in session.scalars(select(Batch).where(
+        Batch.id.in_({c.batch_id for c in calls if c.batch_id}))).all()} if calls else {}
+    files = {bid: get_flag(session, f"batch_file_{bid}", "") for bid in batches}
+    by_id = {c.id: c for c in calls}
+    missing = [e["call_id"] for e in (queue or {}).get("leads", []) if e["call_id"] and e["call_id"] not in by_id]
+    if missing:
+        by_id.update({c.id: c for c in session.scalars(select(CallAttempt).where(CallAttempt.id.in_(missing)))})
+    now = datetime.now(tz)
+
+    real = [c for c in calls if not c.dry_run]
+    overview = [["Item", "Value"], ["Generated at", now.strftime("%d %b %Y %H:%M") + f" ({automation.s.timezone})"]]
+    if queue:
+        counts = queue["counts"]
+        overview += [["Current file", queue["filename"]], ["Leads in file", queue["total"]],
+                     ["Not called yet", counts.get("waiting", 0)], ["Ready to call", queue["ready"]],
+                     ["Awaiting result", counts.get("calling", 0)], ["Call ended", counts.get("completed", 0)],
+                     ["Failed / no result", counts.get("failed", 0)], ["Test only", counts.get("test", 0)],
+                     ["Needs review", counts.get("uncertain", 0)]]
+    else:
+        overview.append(["Current file", "No file uploaded"])
+    overview += [["", ""], ["Calls in history (real)", len(real)],
+                 ["Connected", sum(c.status == "connected" and c.state == "done" for c in real)],
+                 ["No answer", sum(c.status == "no_answer" for c in real)],
+                 ["Busy", sum(c.status == "busy" for c in real)],
+                 ["Could not start", sum(c.state == "start_failed" for c in real)],
+                 ["Total talk time (min)", round(sum(c.duration or 0 for c in real) / 60, 1)]]
+
+    lead_rows = [["Excel row", "Student", "Phone", "Course", "Note for agent", "Other columns", "Status",
+                  "Call result", "Outcome", "Duration (s)", "Summary", "Called at"]]
+    for e in (queue or {}).get("leads", []):
+        c = by_id.get(e["call_id"]) if e["call_id"] else None
+        lead_rows.append([e["row"], e["name"], e["phone"], e["course"], e["note"],
+                          " · ".join(f"{k}: {v}" for k, v in (e.get("vars") or {}).items()), e["status"],
+                          call_result(c) if c else "Not called", (c.outcome or "") if c else "",
+                          int(c.duration) if c and c.duration else "", (c.summary or c.error or e["detail"] or "") if c else e["detail"],
+                          when(c.started_at) if c else ""])
+
+    call_rows = [["Called at", "Student", "Phone", "File", "Batch", "Agent", "Mode", "Result", "Outcome",
+                  "Duration (s)", "Summary / error", "Transcript"]]
+    for c in calls:
+        b = batches.get(c.batch_id)
+        call_rows.append([when(c.started_at), c.name, c.phone, files.get(c.batch_id, ""), c.batch_id or "",
+                          b.agent_name if b else "", "Test" if c.dry_run else "Live", call_result(c), c.outcome or "",
+                          int(c.duration) if c.duration else "", c.summary or c.error or "",
+                          _transcript_text(c.raw_result) or ""])
+
+    content = build_workbook([
+        {"name": "Overview", "rows": overview, "widths": [26, 48]},
+        {"name": "Leads", "rows": lead_rows, "widths": [9, 24, 16, 20, 40, 30, 30, 18, 18, 11, 60, 18], "wrap": {5, 11}},
+        {"name": "Calls", "rows": call_rows, "widths": [18, 24, 16, 24, 8, 20, 8, 18, 18, 11, 60, 80], "wrap": {11, 12}},
+    ])
+    return content, f"calling-campaign-summary-{now:%Y-%m-%d-%H%M}.xlsx"
 
 
 def build_campaign_router(automation) -> APIRouter:
@@ -80,6 +167,15 @@ def build_campaign_router(automation) -> APIRouter:
     def sample(ctx: OrgContext = Depends(campaign_access)):
         return Response(sample_excel(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": 'attachment; filename="didm-leads-sample.xlsx"'})
+
+    @r.get("/summary.xlsx")
+    def summary(ctx: OrgContext = Depends(campaign_access), db: Session = Depends(get_db)):
+        db.close()  # small pool: never hold two connections (see status()).
+        with SessionLocal() as session:
+            content, filename = campaign_summary_workbook(session, automation)
+        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                                 "Cache-Control": "private, no-store"})
 
     @r.post("/upload")
     async def upload(request: Request, ctx: OrgContext = Depends(campaign_access)):

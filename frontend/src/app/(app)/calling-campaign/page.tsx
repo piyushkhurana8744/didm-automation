@@ -307,6 +307,7 @@ export default function CallingCampaignPage() {
           <header className="cc-step-head">
             <span className="cc-num">3</span>
             <div><h2>Leads in this file</h2><p className="muted">Click a box to filter.</p></div>
+            <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => act('Preparing summary…', async () => { await api.download(`${base}/summary.xlsx`, `calling-campaign-summary-${new Date().toISOString().slice(0, 10)}.xlsx`); return 'Summary Excel downloaded.'; })}>{label('Preparing summary…', 'Download summary (Excel)')}</button>
           </header>
           <div className="cc-stats">
             <button className={`cc-stat ${filter === 'all' ? 'is-on' : ''}`} onClick={() => { setFilter('all'); setPage(0); }}><strong>{q.total}</strong><span>All leads</span></button>
@@ -354,6 +355,7 @@ export default function CallingCampaignPage() {
             <h2>Call history</h2>
             <p className="muted">Latest {data.calls.length} calls with summary, transcript and recording. Calls started in Sarvam directly are in <Link href="/outbound-calls/">Outbound calls</Link>.</p>
           </div>
+          {data.calls.length > 0 && <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => act('Preparing summary…', async () => { await api.download(`${base}/summary.xlsx`, `calling-campaign-summary-${new Date().toISOString().slice(0, 10)}.xlsx`); return 'Summary Excel downloaded.'; })}>Download Excel</button>}
         </header>
         <div className="table-wrap">
           <table className="table">

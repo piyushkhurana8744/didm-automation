@@ -74,3 +74,47 @@ def test_campaign_mode_is_explicit_and_persisted(world):
     assert a.owner.post(base + "/start", {**body, "mode": "invalid"}).status_code == 422
     for invalid in (0, 11):
         assert a.owner.post(base + "/start", {**body, "parallel_calls": invalid}).status_code == 422
+
+
+def test_summary_excel_has_overview_leads_and_calls(world):
+    from datetime import datetime
+    from app.excel_leads import DatabaseLeadSheet, _xlsx_rows
+
+    a = world.a
+    agent, _ = publish_agent(a, schema=[])
+    auto = world.app.state.automation
+    auto.sheet = DatabaseLeadSheet()
+    auto._clock = lambda: datetime(2026, 11, 16, 11, 0)
+    auto.s.sarvam_connection_id, auto.s.sarvam_agent_phone = "conn", "+917965853567"
+    base = f"{a.base}/calling-campaign"
+    uploaded = a.owner.post(base + "/upload", content=b"name,phone,course\nRiya,9876543210,SEO\nAman,9876543211,\n",
+                            headers={"X-Upload-Filename": "leads.csv"}).json()
+    started = a.owner.post(base + "/start", {"agent_id": agent, "upload_id": uploaded["upload_id"],
+                                             "count": 1, "mode": "test"})
+    assert started.status_code == 200, started.text
+    response = a.owner.get(base + "/summary.xlsx")
+    assert response.status_code == 200, response.text
+    assert "attachment" in response.headers["content-disposition"]
+    from io import BytesIO
+    from zipfile import ZipFile
+    names = ZipFile(BytesIO(response.content)).namelist()
+    assert {"xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml"} <= set(names)
+    overview = _xlsx_rows(response.content, 100)  # first sheet
+    assert ["Leads in file", "2"] in overview
+    # Leads and Calls sheets: read by swapping in each sheet as the first one.
+    def sheet(n):
+        src = ZipFile(BytesIO(response.content)); out = BytesIO()
+        with ZipFile(out, "w") as dst:
+            for item in src.infolist():
+                data = src.read(item)
+                if item.filename == "xl/worksheets/sheet1.xml":
+                    data = src.read(f"xl/worksheets/sheet{n}.xml")
+                dst.writestr(item, data)
+        return _xlsx_rows(out.getvalue(), 100)
+    leads = sheet(2)
+    assert leads[0][:3] == ["Excel row", "Student", "Phone"]
+    assert [r[1] for r in leads[1:]] == ["Riya", "Aman"]
+    assert leads[1][2] == "+919876543210" and leads[1][7] == "Test only (no real call)" and leads[2][7] == "Not called"
+    calls = sheet(3)
+    assert len(calls) == 2 and calls[1][1] == "Riya" and calls[1][6] == "Test"
+    assert a.trainee.get(base + "/summary.xlsx").status_code == 403

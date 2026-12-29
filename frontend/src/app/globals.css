@@ -2299,6 +2299,8 @@ fieldset.checklist, fieldset.fieldset { background: var(--surface-2); }
 .cc-step-head { display: flex; gap: 0.9rem; align-items: flex-start; margin-bottom: 1.2rem; }
 .cc-step-head h2 { margin: 0 0 0.2rem; font-size: 1.1rem; }
 .cc-step-head p { margin: 0; font-size: 0.9rem; }
+.cc-step-head > div { flex: 1; min-width: 0; }
+.cc-step-head > .btn { flex-shrink: 0; align-self: center; }
 .cc-num {
   display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 10px;
   background: var(--accent-grad); color: #fff; font-weight: 750; font-size: 0.9rem;
