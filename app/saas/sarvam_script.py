@@ -9,6 +9,7 @@ the draft unchanged when it rejects a write.
 """
 import copy
 import json
+import re
 import time
 
 import httpx
@@ -52,31 +53,67 @@ class MCPSession:
             self._tools = {t.get("name"): t for t in result.get("tools", []) if isinstance(t, dict)}
         return self._tools
 
-    def call(self, name: str, arguments: dict):
+    def call_all(self, name: str, arguments: dict) -> list:
+        """Every form the answer came in (structured, then text), with JSON held inside strings decoded."""
         result, _ = _rpc(self.http, self.url, self.token, "tools/call", {"name": name, "arguments": arguments},
                          self._next(), self.sid, self.protocol)
-        texts = [x.get("text", "") for x in result.get("content", []) if x.get("type") == "text"]
+        texts = []
+        for item in result.get("content") or []:
+            if item.get("type") == "text":
+                texts.append(item.get("text") or "")
+            elif item.get("type") == "resource":
+                texts.append((item.get("resource") or {}).get("text") or "")
         if result.get("isError"):
             raise SarvamMCPError("Sarvam rejected the request: " + ("\n".join(texts).strip()[:1500] or "no reason given"))
+        out = []
         if result.get("structuredContent") is not None:
-            return result["structuredContent"]
-        joined = "\n".join(texts)
-        try:
-            return json.loads(joined)
-        except json.JSONDecodeError:
-            return {"text": joined}
+            out.append(decode(result["structuredContent"]))
+        for text in ["\n".join(texts), *(texts if len(texts) > 1 else [])]:
+            value = decode(text)
+            if text.strip():
+                out.append({"text": value} if isinstance(value, str) else value)
+        return out or [{}]
+
+    def call(self, name: str, arguments: dict):
+        return self.call_all(name, arguments)[0]
+
+
+def decode(value):
+    """MCP servers often return JSON as a string, sometimes inside {"result": "..."}; open it at every level."""
+    if isinstance(value, str):
+        text = value.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S)
+        text = fenced.group(1) if fenced else text
+        if text[:1] in "{[" and text[-1:] in "}]":
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return value
+            return decode(parsed) if isinstance(parsed, (dict, list)) else value
+        return value
+    if isinstance(value, dict):
+        return {k: decode(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode(v) for v in value]
+    return value
 
 
 # ---------- locating the script inside the agent config ----------
 def _unwrap(raw):
-    """(path to the config root, config dict). The agent may come as {agent: {config: {...}}} etc."""
-    path, value = [], raw
-    if isinstance(value, dict) and isinstance(value.get("agent"), dict):
-        path, value = ["agent"], value["agent"]
-    for key in ("config", "configuration", "draft"):
-        if isinstance(value, dict) and isinstance(value.get(key), dict):
-            return path + [key], value[key]
-    return path, value
+    """(path to the config root, config dict): the object that directly holds llm_config / intro_message_config.
+    A draft is preferred over a committed copy, because the draft is what gets edited."""
+    starts = []
+    draft_path, draft = _find(raw, "draft")
+    if isinstance(draft, dict):
+        starts.append((draft_path, draft))
+    starts.append(([], raw))
+    for path, node in starts:
+        for key in ("llm_config", "intro_message_config"):
+            found, _ = _find(node, key)
+            if found is not None:
+                parent = found[:-1]
+                return path + parent, _get(node, parent)
+    return [], raw if isinstance(raw, dict) else {}
 
 
 def _find(node, key: str, path=()):
@@ -159,7 +196,11 @@ def build_patch(raw, intro=None, intro_languages=None, states=None, global_promp
         if isinstance(value, dict):
             # Keep languages not sent; a dict merges key by key anyway, this just makes it explicit.
             value = {**(script["intro_languages"] or {}), **value}
-        patch = _merge(patch, _nest(path, value))
+            changed = value != (script["intro_languages"] or {})
+        else:
+            changed = value.strip() != (script["intro"] or "").strip()
+        if changed:
+            patch = _merge(patch, _nest(path, value))
     if states:
         if "states" not in found:
             raise SarvamMCPError("This agent has no states to change.")
@@ -171,7 +212,7 @@ def build_patch(raw, intro=None, intro_languages=None, states=None, global_promp
             if unknown:
                 raise SarvamMCPError(f"Unknown state(s): {', '.join(sorted(unknown))}. Load the script again.")
             value = {name: {"instructions": text} for name, text in wanted.items()
-                     if str(current[name].get("instructions") or "") != text}
+                     if str(current[name].get("instructions") or "").strip() != text.strip()}
         else:
             # A list is replaced whole: send every state, changing only the instructions.
             value = copy.deepcopy(current)
@@ -180,14 +221,18 @@ def build_patch(raw, intro=None, intro_languages=None, states=None, global_promp
             if unknown:
                 raise SarvamMCPError(f"Unknown state(s): {', '.join(sorted(unknown))}. Load the script again.")
             for item, name in zip(value, names):
-                if name in wanted and isinstance(item, dict):
+                if (name in wanted and isinstance(item, dict)
+                        and str(item.get("instructions") or "").strip() != wanted[name].strip()):
                     item["instructions"] = wanted[name]
+            if value == current:
+                value = None
         if value:
             patch = _merge(patch, _nest(path, value))
     if global_prompt is not None:
         if "global_prompt" not in found:
             raise SarvamMCPError("This agent has no global prompt to change.")
-        patch = _merge(patch, _nest(found["global_prompt"], global_prompt))
+        if global_prompt.strip() != (script["global_prompt"] or "").strip():
+            patch = _merge(patch, _nest(found["global_prompt"], global_prompt))
     return patch
 
 
@@ -254,34 +299,101 @@ def _version_in(value) -> int | None:
     return None
 
 
+# ---------- reading the agent ----------
+_READ_OPERATION = re.compile(r"^(get|read|fetch|describe|export|show)(_|$)")
+
+
+def _get_agent(session: MCPSession, app_id: str):
+    """The agent's full config. Falls back to other read-only operations when `get` returns only a summary."""
+    answers = session.call_all("agents", {"operation": "get", "id": app_id})
+    for raw in answers:
+        if extract_script(raw)["found"]:
+            return raw
+    props = _props(session.tools().get("agents"))
+    choices = [c for c in (props.get("operation") or {}).get("enum") or [] if isinstance(c, str)]
+    likely = [c for c in choices if c != "get" and _READ_OPERATION.match(c)
+              and re.search(r"agent|config|draft|prompt", c)]
+    for op in likely[:4]:
+        try:
+            extra = session.call_all("agents", {"operation": op, _id_key(props): app_id})
+        except SarvamMCPError:
+            continue
+        for raw in extra:
+            if extract_script(raw)["found"]:
+                return raw
+    return answers[0]
+
+
+def _shape(value, depth: int = 0):
+    """Field names and types only, never the values: safe to show and share."""
+    if isinstance(value, dict):
+        return {str(k): _shape(v, depth + 1) for k, v in list(value.items())[:40]} if depth < 6 else "object"
+    if isinstance(value, list):
+        return [_shape(value[0], depth + 1), f"{len(value)} items"] if value and depth < 6 else f"list({len(value)})"
+    return f"text({len(value)})" if isinstance(value, str) else type(value).__name__
+
+
+def _diagnostic(session: MCPSession, raw) -> str:
+    tools = session.tools()
+    info = {"answer": _shape(raw), "tools": {}}
+    for name in ("agents", "configure_agent"):
+        tool = tools.get(name)
+        info["tools"][name] = None if tool is None else {
+            "description": str(tool.get("description") or "")[:3000],
+            "arguments": tool.get("inputSchema") or tool.get("input_schema")}
+    return json.dumps(info, ensure_ascii=False, indent=1)[:20_000]
+
+
+def _latest_version(raw, app_id: str) -> int | None:
+    for key in ("latest_committed_version", "committed_version", "latest_version", "app_version"):
+        _, found = _find(raw, key)
+        if isinstance(found, dict):
+            found = found.get("version") or found.get("number")
+        if isinstance(found, int) and not isinstance(found, bool) and found >= 1:
+            return found
+    return normalize_agent(raw, app_id).get("provider_app_version") if isinstance(raw, dict) else None
+
+
 # ---------- public operations ----------
 def read_script(org, secret: str, mcp_url: str, app_id: str, client=None) -> tuple[dict, dict]:
     session = MCPSession(org, secret, mcp_url, client)
-    raw = session.call("agents", {"operation": "get", "id": app_id})
-    return raw, {**extract_script(raw), "latest_version": normalize_agent(raw, app_id).get("provider_app_version")}
+    raw = _get_agent(session, app_id)
+    script = {**extract_script(raw), "latest_version": _latest_version(raw, app_id)}
+    if not script["found"]:
+        script["diagnostic"] = _diagnostic(session, raw)
+    return raw, script
 
 
 def save_script(org, secret: str, mcp_url: str, app_id: str, client=None, **changes) -> tuple[dict, dict]:
     """Returns (script before, script after)."""
     session = MCPSession(org, secret, mcp_url, client)
-    raw = session.call("agents", {"operation": "get", "id": app_id})
-    before = extract_script(raw)
+
+    def read():
+        raw = _get_agent(session, app_id)
+        return raw, {**extract_script(raw), "latest_version": _latest_version(raw, app_id)}
+    raw, before = read()
     patch = build_patch(raw, **changes)
     if not patch:
         return before, before
     name, args = update_args(session.tools(), app_id, patch)
     session.call(name, args)
-    after_raw = session.call("agents", {"operation": "get", "id": app_id})
-    return before, extract_script(after_raw)
+    after_raw, after = read()
+    # Sarvam can answer "ok" and still ignore a field it does not know: compare instead of trusting the answer.
+    if build_patch(after_raw, **changes):
+        raise SarvamMCPError("Sarvam accepted the request but the script there does not match what you wrote. "
+                             "Nothing was committed. Reload from Sarvam before trying again.")
+    return before, after
 
 
 def commit_script(org, secret: str, mcp_url: str, app_id: str, message: str = "", client=None) -> int:
     session = MCPSession(org, secret, mcp_url, client)
-    before = normalize_agent(session.call("agents", {"operation": "get", "id": app_id}), app_id).get("provider_app_version")
-    result = session.call("agents", commit_args(session.tools(), app_id, message))
-    version = _version_in(result)
+    raw = _get_agent(session, app_id)
+    if not extract_script(raw)["found"]:
+        raise SarvamMCPError("The script could not be read from Sarvam, so nothing was committed.")
+    before = _latest_version(raw, app_id)
+    version = _version_in(session.call("agents", commit_args(session.tools(), app_id, message)))
     if version is None:
-        version = normalize_agent(session.call("agents", {"operation": "get", "id": app_id}), app_id).get("provider_app_version")
+        version = _latest_version(_get_agent(session, app_id), app_id)
     if not isinstance(version, int) or (isinstance(before, int) and version <= before):
         raise SarvamMCPError("Sarvam accepted the commit but did not report the new version number. Check the "
                              "version in Sarvam and set it in a new draft here.")

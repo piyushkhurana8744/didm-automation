@@ -927,7 +927,7 @@ def build_agents_router() -> APIRouter:
                 "states": script.get("states") or [], "global_prompt": script.get("global_prompt"),
                 "latest_version": script.get("latest_version"),
                 "published_app_version": pub.provider_app_version if pub else None,
-                "backups": script_backups(org, a.id)}
+                "diagnostic": script.get("diagnostic"), "backups": script_backups(org, a.id)}
 
     def sarvam_call(fn, *args, **kwargs):
         from .sarvam_mcp import SarvamMCPError

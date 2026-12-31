@@ -20,6 +20,7 @@ interface Script {
   latest_version: number | null;
   published_app_version: number | null;
   backups: Backup[];
+  diagnostic?: string | null;
   changed?: boolean;
 }
 
@@ -83,6 +84,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
     } catch (e) { setError(errorMessage(e)); setConfirmCommit(false); } finally { setBusy(null); }
   }
 
+  const readable = Boolean(script && (script.intro !== null || script.intro_languages || script.states.length || script.global_prompt !== null));
   const notConnected = Boolean(error && /not connected|Connect Sarvam|login expired|Reconnect/i.test(error));
 
   return (
@@ -106,10 +108,18 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       </>}
       {busy === 'load' && !script && <Spinner label="Reading the agent from Sarvam" />}
 
-      {script && <>
+      {script && !readable && <div className="alert alert-warn">
+        <strong>DIDM could not find the script in Sarvam&apos;s answer, so editing and committing are off.</strong>
+        <p>Copy the technical details below and send them to your developer. They contain field names only, not your script.</p>
+        {script.diagnostic && <>
+          <Button size="sm" variant="secondary" onClick={() => { navigator.clipboard.writeText(script.diagnostic ?? '').then(() => setNotice('Technical details copied.'), () => setError('Copy failed. Select the text below and copy it.')); }}>Copy technical details</Button>
+          <details><summary>Show details</summary><pre className="transcript">{script.diagnostic}</pre></details>
+        </>}
+      </div>}
+      {script && readable && <>
         <p className="sarvam-script-versions">
-          <span className="badge">Sarvam latest committed: v{script.latest_version ?? '?'}</span>
-          <span className={`badge ${script.published_app_version === script.latest_version ? 'badge-ok' : 'badge-warn'}`}>
+          {script.latest_version !== null && <span className="badge">Sarvam latest committed: v{script.latest_version}</span>}
+          <span className={`badge ${script.latest_version === null ? '' : script.published_app_version === script.latest_version ? 'badge-ok' : 'badge-warn'}`}>
             DIDM calls use: v{script.published_app_version ?? '?'}
           </span>
         </p>

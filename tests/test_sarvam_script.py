@@ -159,3 +159,68 @@ def test_complete_endpoint_accepts_pasted_loopback_address(world, monkeypatch):
     assert ok.status_code == 200, ok.text
     assert a.owner.get(f"{a.base}/integrations/sarvam/status").json()["connected"] is True
     assert a.trainee.post(url, {"url": "x?code=a&state=b"}).status_code == 403
+
+
+def _org():
+    from types import SimpleNamespace
+    org = SimpleNamespace(settings={})
+    sarvam_mcp._save(org, SECRET, {"access_token": "t", "expires_at": int(time.time()) + 3600})
+    return org
+
+
+class Wrapped(FakeSarvam):
+    """Answers like a server that returns JSON text, optionally wrapped as {"result": "<json>"}."""
+    def __init__(self, form):
+        super().__init__(); self.form = form
+
+    def __call__(self, request):
+        resp = super().__call__(request)
+        body = json.loads(request.content or b"{}")
+        if body.get("method") != "tools/call":
+            return resp
+        payload = resp.json()
+        out = payload["result"].get("structuredContent")
+        if out is None:
+            return resp
+        text = json.dumps(out)
+        payload["result"] = {
+            "result_string": {"structuredContent": {"result": text}, "content": [{"type": "text", "text": text}]},
+            "summary_structured": {"structuredContent": {"ok": True}, "content": [{"type": "text", "text": text}]},
+            "fenced": {"content": [{"type": "text", "text": "```json\n" + text + "\n```"}]},
+        }[self.form]
+        return httpx.Response(200, json=payload)
+
+
+@pytest.mark.parametrize("form", ["result_string", "summary_structured", "fenced"])
+def test_script_is_found_however_the_json_is_wrapped(form):
+    org, fake = _org(), Wrapped(form)
+    http = httpx.Client(transport=httpx.MockTransport(fake))
+    _, script = sarvam_script.read_script(org, SECRET, "https://mcp.test/v", "app-1", http)
+    assert script["intro"].startswith("Namaste") and script["latest_version"] == 2
+    _, after = sarvam_script.save_script(org, SECRET, "https://mcp.test/v", "app-1", http, intro="New line")
+    assert after["intro"] == "New line"
+    assert next(a for n, a in fake.calls if n == "configure_agent")["config"] == {"intro_message_config": {"audio": "New line"}}
+
+
+def test_unreadable_script_is_explained_and_never_committed():
+    org = _org()
+    fake = FakeSarvam({"agent": {"name": "Sarika", "secret_note": "private words"}})
+    http = httpx.Client(transport=httpx.MockTransport(fake))
+    _, script = sarvam_script.read_script(org, SECRET, "https://mcp.test/v", "app-1", http)
+    assert "secret_note" in script["diagnostic"] and "private words" not in script["diagnostic"]
+    assert "configure_agent" in script["diagnostic"]
+    with pytest.raises(sarvam_mcp.SarvamMCPError, match="nothing was committed"):
+        sarvam_script.commit_script(org, SECRET, "https://mcp.test/v", "app-1", client=http)
+    assert not [a for _, a in fake.calls if a["operation"] == "commit"]
+
+
+def test_save_that_sarvam_ignores_is_reported():
+    class Ignores(FakeSarvam):
+        def __call__(self, request):
+            keep = copy.deepcopy(self.agent)
+            resp = super().__call__(request)
+            self.agent = keep
+            return resp
+    http = httpx.Client(transport=httpx.MockTransport(Ignores()))
+    with pytest.raises(sarvam_mcp.SarvamMCPError, match="does not match"):
+        sarvam_script.save_script(_org(), SECRET, "https://mcp.test/v", "app-1", http, intro="New line")
