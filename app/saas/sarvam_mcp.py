@@ -1,4 +1,4 @@
-"""Read-only Sarvam Voice Agents MCP OAuth and metadata lookup.
+"""Sarvam Voice Agents MCP: OAuth login and JSON-RPC transport (see sarvam_script for what is read and written).
 
 OAuth state and the 24-hour access token are organization scoped and encrypted inside Organization.settings.
 The implementation uses standards-level HTTP so the main application does not need to keep an OAuth coroutine
@@ -7,7 +7,6 @@ alive between the browser redirect and callback.
 import base64
 import hashlib
 import json
-import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -205,61 +204,3 @@ def _rpc(client: httpx.Client, url: str, token: str, method: str, params: dict, 
     if payload.get("error"):
         raise SarvamMCPError(str(payload["error"].get("message") or "Sarvam MCP request failed."))
     return payload.get("result") or {}, resp.headers.get("mcp-session-id") or session_id
-
-
-def fetch_agent(org, secret: str, mcp_url: str, app_id: str, client: httpx.Client | None = None) -> dict:
-    stored = _load(org, secret)
-    if not stored.get("access_token") or int(stored.get("expires_at") or 0) <= time.time() + 30:
-        raise SarvamMCPError("Connect Sarvam to fetch agent details.")
-    http = client or httpx.Client(timeout=30)
-    init, sid = _rpc(http, mcp_url, stored["access_token"], "initialize", {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "didm-agent-registry", "version": "1.0"}}, 1)
-    headers = {"Authorization": f"Bearer {stored['access_token']}", "Accept": "application/json, text/event-stream",
-               "Content-Type": "application/json", "MCP-Protocol-Version": init.get("protocolVersion", "2025-06-18")}
-    if sid:
-        headers["Mcp-Session-Id"] = sid
-    http.post(mcp_url, headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-    protocol = init.get("protocolVersion", "2025-06-18")
-    result, _ = _rpc(http, mcp_url, stored["access_token"], "tools/call",
-                     {"name": "agents", "arguments": {"operation": "get", "id": app_id}}, 2, sid, protocol)
-    content = result.get("structuredContent")
-    if content is None:
-        texts = [x.get("text", "") for x in result.get("content", []) if x.get("type") == "text"]
-        try:
-            content = json.loads("\n".join(texts))
-        except json.JSONDecodeError:
-            raise SarvamMCPError("Sarvam returned agent details in an unsupported format.")
-    return normalize_agent(content, app_id)
-
-
-def normalize_agent(value, app_id: str) -> dict:
-    if isinstance(value, dict) and isinstance(value.get("agent"), dict):
-        value = value["agent"]
-    if not isinstance(value, dict):
-        raise SarvamMCPError("Sarvam did not return this agent.")
-    config = value.get("config") or value.get("configuration") or value.get("draft") or value
-    variables = config.get("variables") or value.get("variables") or []
-    schema = []
-    if isinstance(variables, dict):
-        variables = [{"name": k, **(v if isinstance(v, dict) else {"default": v})} for k, v in variables.items()]
-    for item in variables if isinstance(variables, list) else []:
-        if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
-                or not re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", item["name"])):
-            continue
-        typ = str(item.get("type") or item.get("data_type") or "string").lower()
-        typ = "enum" if typ in ("select", "choice") else typ
-        if typ not in ("string", "number", "integer", "boolean", "enum"):
-            typ = "string"
-        row = {"name": item["name"], "type": typ, "required": bool(item.get("required", False))}
-        for src, dst in (("description", "description"), ("default", "default"), ("options", "options"),
-                         ("enum_values", "options")):
-            if src in item:
-                row[dst] = item[src]
-        schema.append(row)
-    version = value.get("latest_committed_version") or value.get("app_version") or value.get("version")
-    if isinstance(version, dict):
-        version = version.get("version") or version.get("number")
-    return {"provider_app_id": app_id, "name": str(value.get("name") or config.get("name") or app_id),
-            "description": str(value.get("description") or config.get("description") or ""),
-            "provider_app_version": version if isinstance(version, int) else None, "variable_schema": schema}

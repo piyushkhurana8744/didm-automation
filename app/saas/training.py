@@ -388,7 +388,11 @@ class TrainingEngine:
                 # Owner-configured mapping supports older provider registrations whose local schema is
                 # absent or stale. Add it after schema validation below, just like the name mapping.
                 # This prevents saved text/PDF material from being silently kept local.
-        problems = variables_problems(schema, variables, require_all=True)
+        # The personal context has its own cap (personal_training_context); the schema's text limit
+        # (2,000 by default) is for ordinary values and must not refuse long instructions.
+        checked = {k: v for k, v in variables.items() if not (personal and k == configured_context_variable)}
+        problems = variables_problems([v for v in schema if not (
+            personal and isinstance(v, dict) and v.get("name") == configured_context_variable)], checked, require_all=True)
         if problems:
             raise TrainingError(422, "invalid_variables", "This scenario no longer matches the agent: " + " ".join(problems))
         if configured_name_variable and configured_name_variable not in schema_names:

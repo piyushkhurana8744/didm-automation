@@ -10,18 +10,19 @@ import { FormError, FormSuccess, TextAreaField, TextField } from '../Field';
 import { Spinner } from '../Spinner';
 import { SarvamConnect } from './SarvamConnect';
 
-interface ScriptState { name: string; instructions: string }
-interface Backup { at: string; by: string; intro: string | null; intro_languages: Record<string, string> | null; states: ScriptState[]; global_prompt: string | null }
+interface ScriptState { name: string; instructions: string; sha?: string | null }
+interface Backup { at: string; by: string; intro: string | null; states: ScriptState[]; global_prompt: string | null }
 interface Script {
   intro: string | null;
-  intro_languages: Record<string, string> | null;
+  intro_spoken: Record<string, string>;
   states: ScriptState[];
   global_prompt: string | null;
-  latest_version: number | null;
+  global_sha?: string | null;
   published_app_version: number | null;
   backups: Backup[];
   diagnostic?: string | null;
   changed?: boolean;
+  warning?: string | null;
 }
 
 /** Edit the Sarvam agent's opening line and instructions, then commit + publish, all from DIDM. */
@@ -29,7 +30,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
   const base = orgPath(orgId, `/agents/${seg(agent.id)}/sarvam-script`);
   const [script, setScript] = useState<Script | null>(null);
   const [intro, setIntro] = useState('');
-  const [languages, setLanguages] = useState<Record<string, string>>({});
+  const [warning, setWarning] = useState<string | null>(null);
   const [states, setStates] = useState<ScriptState[]>([]);
   const [globalPrompt, setGlobalPrompt] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -42,14 +43,15 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
   function fill(s: Script, from?: Backup) {
     const src = from ?? s;
     setIntro(src.intro ?? '');
-    setLanguages({ ...(src.intro_languages ?? {}) });
-    setStates((src.states ?? []).map((x) => ({ ...x })));
+    // An old script is saved over the current one, so it carries the current fingerprints.
+    setStates((src.states ?? []).filter((x) => !from || s.states.some((y) => y.name === x.name))
+      .map((x) => ({ ...x, sha: s.states.find((y) => y.name === x.name)?.sha })));
     setGlobalPrompt(src.global_prompt);
     setDirty(Boolean(from));
   }
 
   async function load() {
-    setBusy('load'); setError(null); setNotice(null);
+    setBusy('load'); setError(null); setNotice(null); setWarning(null);
     try {
       const s = await api.get<Script>(base);
       setScript(s); fill(s);
@@ -58,15 +60,15 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
 
   async function save() {
     if (!script) return;
-    setBusy('save'); setError(null); setNotice(null);
+    setBusy('save'); setError(null); setNotice(null); setWarning(null);
     try {
       const body: Record<string, unknown> = { states };
-      if (script.intro_languages) body.intro_languages = languages;
-      else if (script.intro !== null) body.intro = intro;
-      if (script.global_prompt !== null && globalPrompt !== null) body.global_prompt = globalPrompt;
+      if (script.intro !== null) body.intro = intro;
+      if (script.global_prompt !== null && globalPrompt !== null) { body.global_prompt = globalPrompt; body.global_sha = script.global_sha; }
       const s = await api.put<Script>(base, body);
       setScript(s); fill(s);
-      setNotice(s.changed
+      setWarning(s.warning ?? null);
+      if (!s.warning) setNotice(s.changed
         ? 'Saved in the Sarvam draft. Calls still use the old version until you press "Commit & publish".'
         : 'Nothing changed.');
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
@@ -75,9 +77,9 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
   async function commit() {
     setBusy('commit'); setError(null);
     try {
-      const out = await api.post<{ app_version: number }>(`${base}/commit`, { message });
+      const out = await api.post<{ app_version: number; variables_added: string[] }>(`${base}/commit`, { message });
       setConfirmCommit(false); setMessage('');
-      setNotice(`Sarvam version ${out.app_version} committed and published. The next call uses the new script.`);
+      setNotice(`Sarvam version ${out.app_version} committed and published. The next call uses the new script.${out.variables_added.length ? ` Call variables added from Sarvam: ${out.variables_added.join(', ')}.` : ''}`);
       onChanged(`Sarvam script published as version ${out.app_version}.`);
       const s = await api.get<Script>(base);
       setScript(s); fill(s);
@@ -102,6 +104,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       </div>
       <FormError message={error} />
       <FormSuccess message={notice} />
+      {warning && <div className="alert alert-warn" role="alert">{warning}</div>}
       {notConnected && <>
         <p className="field-hint">Sarvam login lasts 24 hours, then connect again.</p>
         <SarvamConnect orgId={orgId} onConnected={() => void load()} />
@@ -118,24 +121,23 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       </div></div>}
       {script && readable && <>
         <p className="sarvam-script-versions">
-          {script.latest_version !== null && <span className="badge">Sarvam latest committed: v{script.latest_version}</span>}
-          <span className={`badge ${script.latest_version === null ? '' : script.published_app_version === script.latest_version ? 'badge-ok' : 'badge-warn'}`}>
-            DIDM calls use: v{script.published_app_version ?? '?'}
-          </span>
+          <span className="badge">Calls use Sarvam version {script.published_app_version ?? 'not set'}</span>
+          <span className="muted small">Below is the Sarvam draft: it reaches calls only after Commit &amp; publish.</span>
         </p>
 
         <h3>1. Opening line</h3>
-        <p className="field-hint">Spoken exactly as written at the start of every call (not generated by the AI). The instructions below cannot change it.</p>
-        {script.intro_languages ? Object.keys(languages).map((lang) => (
-          <TextAreaField key={lang} label={`Opening line · ${lang}`} rows={3} maxLength={2000} value={languages[lang]}
-            onChange={(e) => { setLanguages({ ...languages, [lang]: e.target.value }); setDirty(true); }} />
-        )) : script.intro !== null ? (
+        <p className="field-hint">The first thing said on every call. The instructions below cannot change it. When you save it, Sarvam makes the version for each language from this text.</p>
+        {script.intro !== null ? (
           <TextAreaField label="Opening line" rows={3} maxLength={2000} value={intro}
             onChange={(e) => { setIntro(e.target.value); setDirty(true); }} />
         ) : <p className="muted">This agent has no opening line set at Sarvam.</p>}
+        {Object.keys(script.intro_spoken).length > 0 && <details>
+          <summary>What Sarvam says in each language (saved version)</summary>
+          <dl className="dl">{Object.entries(script.intro_spoken).map(([lang, text]) => <div key={lang}><dt>{lang}</dt><dd>{text}</dd></div>)}</dl>
+        </details>}
 
         <h3>2. Instructions</h3>
-        <p className="field-hint">The agent&apos;s main rules. Most agents only use the <code>start</code> state. Put the most important rule first.</p>
+        <p className="field-hint">The agent&apos;s main rules. Most agents only use the <code>start</code> state. Put the most important rule first, use <code>##</code> for section headings, and write call values as <code>{'{{lead_name}}'}</code>.</p>
         {globalPrompt !== null && (
           <TextAreaField label="Global prompt" rows={10} maxLength={60000} value={globalPrompt}
             onChange={(e) => { setGlobalPrompt(e.target.value); setDirty(true); }} />

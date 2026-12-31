@@ -3,23 +3,10 @@ from types import SimpleNamespace
 
 import httpx
 
-from app.saas.sarvam_mcp import callback, connection_status, normalize_agent
+from app.saas.sarvam_mcp import callback, connection_status
 
 
 SECRET = "test-only-secret-that-is-at-least-thirty-two-characters"
-
-
-def test_normalize_agent_metadata_and_variables():
-    out = normalize_agent({"agent": {"name": "Ananya", "description": "Admissions",
-        "latest_committed_version": 7, "config": {"variables": [
-            {"name": "user_name", "data_type": "String", "default": "friend"},
-            {"name": "disposition", "type": "choice", "enum_values": ["yes", "no"]},
-            {"name": "Bad Name", "type": "string"},
-        ]}}}, "agent-1")
-    assert out["name"] == "Ananya"
-    assert out["provider_app_version"] == 7
-    assert [v["name"] for v in out["variable_schema"]] == ["user_name", "disposition"]
-    assert out["variable_schema"][1]["type"] == "enum"
 
 
 def test_callback_stores_short_lived_connection(monkeypatch):

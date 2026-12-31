@@ -499,13 +499,14 @@ class AgentPatch(BaseModel):
 class ScriptStateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     instructions: str = Field(default="", max_length=60_000)
+    sha: str | None = Field(default=None, max_length=128)  # which text the editor started from
 
 
 class SarvamScriptIn(BaseModel):
     intro: str | None = Field(default=None, max_length=2_000)
-    intro_languages: dict[str, str] | None = None
     states: list[ScriptStateIn] = Field(default_factory=list, max_length=50)
     global_prompt: str | None = Field(default=None, max_length=60_000)
+    global_sha: str | None = Field(default=None, max_length=128)
 
 
 class SarvamCompleteIn(BaseModel):
@@ -901,13 +902,16 @@ def build_agents_router() -> APIRouter:
     @r.get("/integrations/sarvam/agents/{provider_app_id}")
     def lookup_sarvam_agent(provider_app_id: str, request: Request,
                             ctx: OrgContext = Depends(org_access("agents.manage"))):
-        from .sarvam_mcp import SarvamMCPError, fetch_agent
+        from .sarvam_mcp import SarvamMCPError
+        from .sarvam_script import fetch_agent
         app_id = check_app_id(provider_app_id)
         s = request.app.state.settings
         try:
             return fetch_agent(ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, app_id)
         except SarvamMCPError as exc:
             raise HTTPException(status_code=502, detail=str(exc))
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="Sarvam could not be reached. Try again in a minute.")
 
     # ---------- Sarvam script (intro + instructions) edited from DIDM ----------
     SCRIPT_BACKUPS = "sarvam_script_backups"
@@ -923,9 +927,9 @@ def build_agents_router() -> APIRouter:
 
     def script_out(script: dict, org, a: Agent, db) -> dict:
         pub = db.get(AgentVersion, a.published_version_id) if a.published_version_id else None
-        return {"intro": script.get("intro"), "intro_languages": script.get("intro_languages"),
+        return {"intro": script.get("intro"), "intro_spoken": script.get("intro_spoken") or {},
                 "states": script.get("states") or [], "global_prompt": script.get("global_prompt"),
-                "latest_version": script.get("latest_version"),
+                "global_sha": script.get("global_sha"),
                 "published_app_version": pub.provider_app_version if pub else None,
                 "diagnostic": script.get("diagnostic"), "backups": script_backups(org, a.id)}
 
@@ -944,7 +948,7 @@ def build_agents_router() -> APIRouter:
         from .sarvam_script import read_script
         a = script_agent(db, ctx, agent_id)
         s = request.app.state.settings
-        _, script = sarvam_call(read_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, a.provider_app_id)
+        script = sarvam_call(read_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, a.provider_app_id)
         return script_out(script, ctx.org, a, db)
 
     @r.put("/agents/{agent_id}/sarvam-script")
@@ -954,25 +958,26 @@ def build_agents_router() -> APIRouter:
         from .sarvam_script import save_script
         a = script_agent(db, ctx, agent_id)
         s = request.app.state.settings
-        before, after = sarvam_call(save_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
-                                    a.provider_app_id, intro=body.intro, intro_languages=body.intro_languages,
-                                    states=[x.model_dump() for x in body.states] or None,
-                                    global_prompt=body.global_prompt)
+        before, after, warning = sarvam_call(save_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
+                                             a.provider_app_id, intro=body.intro,
+                                             states=[x.model_dump() for x in body.states],
+                                             global_prompt=body.global_prompt, global_sha=body.global_sha)
         if before != after:
             settings = dict(ctx.org.settings or {})
             backups = dict(settings.get(SCRIPT_BACKUPS) or {})
             backups[a.id] = ([{"at": iso(utcnow()), "by": ctx.user.name or ctx.user.email,
-                               "intro": before.get("intro"), "intro_languages": before.get("intro_languages"),
-                               "states": before.get("states") or [], "global_prompt": before.get("global_prompt")}]
+                               "intro": before.get("intro"),
+                               "states": [{"name": x["name"], "instructions": x["instructions"]}
+                                          for x in before.get("states") or []], "global_prompt": before.get("global_prompt")}]
                              + list(backups.get(a.id) or []))[:5]
             settings[SCRIPT_BACKUPS] = backups
             ctx.org.settings = settings
         audit(db, request, "agent.sarvam_script_saved", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=a.id,
               details={"changed": before != after, "states": [x.name for x in body.states],
-                       "intro": body.intro is not None or body.intro_languages is not None})
+                       "intro": before.get("intro") != after.get("intro")})
         db.commit()
-        return {**script_out(after, ctx.org, a, db), "changed": before != after}
+        return {**script_out(after, ctx.org, a, db), "changed": before != after, "warning": warning}
 
     @r.post("/agents/{agent_id}/sarvam-script/commit")
     def commit_sarvam_script(agent_id: str, body: SarvamCommitIn, request: Request,
@@ -986,13 +991,16 @@ def build_agents_router() -> APIRouter:
         if base is None:
             raise HTTPException(status_code=409, detail="Publish a first version of this agent before committing scripts.")
         s = request.app.state.settings
-        app_version = sarvam_call(commit_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
-                                  a.provider_app_id, body.message.strip())
+        app_version, variables = sarvam_call(commit_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
+                                             a.provider_app_id, body.message.strip(), base.provider_app_version)
+        # Agents registered before variables could be fetched have none: take the ones Sarvam declares, so
+        # campaigns fill course_interest, lead_note and the rest. A list an owner maintains is kept.
+        schema = list(base.variable_schema or []) or ([] if schema_problems(variables) else variables)
         now = utcnow()
         v = AgentVersion(organization_id=ctx.org.id, agent_id=a.id, internal_version=next_number(db, a),
                          provider_app_version=app_version,
                          configuration_snapshot=dict(base.configuration_snapshot or {}),
-                         variable_schema=list(base.variable_schema or []),
+                         variable_schema=schema,
                          knowledge_base_reference=base.knowledge_base_reference or "",
                          rubric_reference=base.rubric_reference or "",
                          behavior_snapshot=dict(base.behavior_snapshot or {}),
@@ -1013,7 +1021,8 @@ def build_agents_router() -> APIRouter:
                        "provider_app_version": app_version, "replaces": previous, "source": "sarvam_script_commit"})
         db.commit()
         db.refresh(v)
-        return {"app_version": app_version, "version": version_out(v)}
+        return {"app_version": app_version, "version": version_out(v),
+                "variables_added": [x["name"] for x in schema] if not base.variable_schema else []}
 
     @r.get("/agents")
     def list_agents(status: str = "active", q: str = "", category: str = "", limit: int = 50, offset: int = 0,

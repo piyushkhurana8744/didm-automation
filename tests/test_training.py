@@ -633,3 +633,19 @@ def test_training_secrets_not_logged(tw, caplog):
         result(tw, sid, a.id, attempt="att-1")
     text_ = caplog.text
     assert SECRET not in text_ and "9876" not in text_
+
+
+def test_long_instructions_fit_a_declared_context_variable(tw):
+    """lead_note in the agent's schema has the ordinary 2,000 character limit; instructions may be longer."""
+    a = tw.a
+    agent, _ = publish_agent(a, app_id="midm-app", schema=[
+        {"name": "lead_name", "type": "string", "required": False}, {"name": "lead_note", "type": "string", "required": False},
+        {"name": "agent_name", "type": "string", "required": False, "default": "Sarika"}])
+    assert assign(a, a.owner, [agent], [a.user_id("t1@alpha.in")]).status_code == 201
+    csrf = {"X-CSRF-Token": a.t1.c.cookies.get("didm_csrf")}
+    assert a.t1.c.post(f"{a.base}/my/agents/{agent}/training-profile/text",
+                       json={"title": "Rules", "text": "Ask first. " * 500}, headers=csrf).status_code == 201
+    response = start(a, a.t1, agent=agent, scenario_id=None)
+    assert response.status_code == 201, response.text
+    variables = tw.eng.sarvam.calls[-1]["variables"]
+    assert len(variables["lead_note"]) > 5000 and variables["agent_name"] == "Sarika" and variables["lead_name"]
