@@ -3,10 +3,9 @@
 import { useState } from 'react';
 import { api, errorMessage, seg } from '@/lib/api';
 import { orgPath } from '@/lib/agents';
-import type { AgentDetail } from '@/lib/types';
 import { Button } from '../Button';
 import { ConfirmDialog } from '../ConfirmDialog';
-import { FormError, FormSuccess, TextAreaField, TextField } from '../Field';
+import { CheckboxField, FormError, FormSuccess, TextAreaField, TextField } from '../Field';
 import { Spinner } from '../Spinner';
 import { SarvamConnect } from './SarvamConnect';
 
@@ -25,16 +24,22 @@ interface Script {
   warning?: string | null;
 }
 
-/** Edit the Sarvam agent's opening line and instructions, then commit + publish, all from DIDM. */
-export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent: AgentDetail; onChanged: (message?: string) => void }) {
-  const base = orgPath(orgId, `/agents/${seg(agent.id)}/sarvam-script`);
+/**
+ * Edit the Sarvam agent's opening line and instructions, then commit + publish, all from DIDM.
+ * assigned: the page of a person who has the agent assigned (own API, no access switch).
+ */
+export function SarvamScript({ orgId, agent, assigned = false, shared = false, canConnect = true, onChanged }: {
+  orgId: string; agent: { id: string; name: string }; assigned?: boolean; shared?: boolean; canConnect?: boolean;
+  onChanged: (message?: string) => void;
+}) {
+  const base = orgPath(orgId, `${assigned ? '/my' : ''}/agents/${seg(agent.id)}/sarvam-script`);
   const [script, setScript] = useState<Script | null>(null);
   const [intro, setIntro] = useState('');
   const [warning, setWarning] = useState<string | null>(null);
   const [states, setStates] = useState<ScriptState[]>([]);
   const [globalPrompt, setGlobalPrompt] = useState<string | null>(null);
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | null>(null);
+  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | 'share' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmCommit, setConfirmCommit] = useState(false);
@@ -74,6 +79,14 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
   }
 
+  async function share(on: boolean) {
+    setBusy('share'); setError(null); setNotice(null);
+    try {
+      await api.put(`${base}/access`, { assigned_can_edit: on });
+      onChanged(on ? 'People who have this agent assigned can now change its script from My AI coaches.' : 'Only owners and admins can change this script now.');
+    } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
+  }
+
   async function commit() {
     setBusy('commit'); setError(null);
     try {
@@ -93,8 +106,8 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
     <section className="panel sarvam-script" aria-labelledby="sarvam-script-title">
       <div className="section-head">
         <div>
-          <h2 id="sarvam-script-title" className="panel-title">Sarvam script</h2>
-          <p className="muted">Change what <strong>{agent.name}</strong> says first and how it behaves, then commit. This edits the agent at Sarvam, for every call (not one trainee).</p>
+          <h2 id="sarvam-script-title" className="panel-title">{assigned ? 'Change the agent script' : 'Sarvam script'}</h2>
+          <p className="muted">Change what <strong>{agent.name}</strong> says first and how it behaves, then commit. This edits the agent for <strong>everyone&apos;s calls and campaigns</strong>, not only yours.</p>
         </div>
         <div className="row">
           <Button variant={script ? 'secondary' : 'primary'} busy={busy === 'load'} disabled={busy !== null} onClick={() => void load()}>
@@ -102,12 +115,15 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
           </Button>
         </div>
       </div>
+      {!assigned && <CheckboxField label="People who have this agent assigned can change and publish this script" checked={shared} disabled={busy !== null}
+        hint="They get this same editor on the agent's page in My AI coaches. Every change is recorded in the audit log."
+        onChange={(e) => void share(e.target.checked)} />}
       <FormError message={error} />
       <FormSuccess message={notice} />
       {warning && <div className="alert alert-warn" role="alert">{warning}</div>}
       {notConnected && <>
-        <p className="field-hint">Sarvam login lasts 24 hours, then connect again.</p>
-        <SarvamConnect orgId={orgId} onConnected={() => void load()} />
+        <p className="field-hint">{canConnect ? 'Sarvam login lasts 24 hours, then connect again.' : 'Ask an owner or admin to press Connect Sarvam today (the login lasts 24 hours), then load the script again. Calls keep working meanwhile.'}</p>
+        {canConnect && <SarvamConnect orgId={orgId} onConnected={() => void load()} />}
       </>}
       {busy === 'load' && !script && <Spinner label="Reading the agent from Sarvam" />}
 
@@ -182,7 +198,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
         onConfirm={() => void commit()}
         onCancel={() => setConfirmCommit(false)}
       >
-        <p>Sarvam freezes the current draft as a new version (this cannot be undone at Sarvam), and DIDM switches all calls of this agent to it.</p>
+        <p>Sarvam freezes the current draft as a new version (this cannot be undone at Sarvam), and DIDM switches all calls of this agent to it, for everyone. Changes other people saved in the draft go live too.</p>
         <TextField label="What changed (optional)" maxLength={500} value={message} onChange={(e) => setMessage(e.target.value)} />
       </ConfirmDialog>
     </section>

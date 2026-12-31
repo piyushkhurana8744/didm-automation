@@ -320,3 +320,49 @@ def test_complete_endpoint_accepts_pasted_loopback_address(world, monkeypatch):
     assert ok.status_code == 200, ok.text
     assert a.owner.get(f"{a.base}/integrations/sarvam/status").json()["connected"] is True
     assert a.trainee.post(url, {"url": "x?code=a&state=b"}).status_code == 403
+
+
+def test_assigned_people_edit_and_publish_only_while_the_owner_allows_it(world, monkeypatch):
+    from app.db import SessionLocal
+    from app.saas.models import Agent, AgentVersion, Organization
+    a = world.a
+    agent_id, _ = publish_agent(a, app_id=APP, schema=[])
+    given = assign(a, a.owner, [agent_id], [a.user_id("trainee@alpha.in")]).json()["created"][0]["id"]
+    world.app.state.settings.sarvam_mcp_encryption_key = SECRET
+    with SessionLocal() as db:
+        sarvam_mcp._save(db.get(Organization, a.id), SECRET, {"access_token": "t", "expires_at": int(time.time()) + 3600})
+        first = db.get(AgentVersion, db.get(Agent, agent_id).published_version_id).provider_app_version
+        db.commit()
+    fake = FakeSarvam()
+    while max(fake.versions) < first:
+        fake.versions[max(fake.versions) + 1] = copy.deepcopy(fake.draft)
+    monkeypatch.setattr(sarvam_script, "_client", lambda: fake.http)
+    mine, admin = f"{a.base}/my/agents/{agent_id}/sarvam-script", f"{a.base}/agents/{agent_id}/sarvam-script"
+
+    # Off by default, and only an owner or admin can turn it on.
+    assert a.trainee.get(mine).status_code == 403
+    assert a.trainee.get(f"{a.base}/my/agents/{agent_id}").json()["script_editable"] is False
+    assert a.trainee.put(admin + "/access", {"assigned_can_edit": True}).status_code == 403
+    assert a.owner.put(admin + "/access", {"assigned_can_edit": True}).status_code == 200
+    assert a.owner.get(f"{a.base}/agents/{agent_id}").json()["script_shared"] is True
+    assert a.trainee.get(f"{a.base}/my/agents/{agent_id}").json()["script_editable"] is True
+
+    state = a.trainee.get(mine).json()["states"][0]
+    saved = a.trainee.put(mine, {"intro": "Namaste ji", "states": [{**state, "instructions": "Ask first."}]})
+    assert saved.status_code == 200 and saved.json()["intro"] == "Namaste ji", saved.text
+    done = a.trainee.post(mine + "/commit", {"message": "x"})
+    assert done.status_code == 200 and done.json()["app_version"] == max(fake.versions), done.text
+    with SessionLocal() as db:
+        assert db.get(AgentVersion, db.get(Agent, agent_id).published_version_id).provider_app_version == max(fake.versions)
+        settings = db.get(Organization, a.id).settings
+        assert {"sarvam_mcp", "sarvam_script_shared", "sarvam_script_backups"} <= set(settings)
+
+    # Not for people without the agent, not through the admin routes, and gone when access ends.
+    assert a.trainee2.get(mine).status_code == 404
+    assert a.trainee2.put(mine, {"intro": "x"}).status_code == 404
+    assert a.trainee.put(admin, {"intro": "x"}).status_code == 403
+    assert a.owner.put(admin + "/access", {"assigned_can_edit": False}).status_code == 200
+    assert a.trainee.put(mine, {"intro": "x"}).status_code == 403
+    assert a.owner.put(admin + "/access", {"assigned_can_edit": True}).status_code == 200
+    assert a.owner.post(f"{a.base}/assignments/{given}/revoke").status_code == 200
+    assert a.trainee.post(mine + "/commit", {}).status_code == 404

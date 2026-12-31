@@ -513,6 +513,10 @@ class SarvamCompleteIn(BaseModel):
     url: str = Field(min_length=1, max_length=4000)
 
 
+class ScriptAccessIn(BaseModel):
+    assigned_can_edit: bool
+
+
 class SarvamCommitIn(BaseModel):
     message: str = Field(default="", max_length=500)
 
@@ -915,6 +919,7 @@ def build_agents_router() -> APIRouter:
 
     # ---------- Sarvam script (intro + instructions) edited from DIDM ----------
     SCRIPT_BACKUPS = "sarvam_script_backups"
+    SCRIPT_SHARED = "sarvam_script_shared"  # agent ids whose script assigned people may edit
 
     def script_agent(db, ctx, agent_id) -> Agent:
         a = agent_for(db, ctx, agent_id)
@@ -942,28 +947,42 @@ def build_agents_router() -> APIRouter:
         except httpx.HTTPError:
             raise HTTPException(status_code=502, detail="Sarvam could not be reached. Try again in a minute.")
 
-    @r.get("/agents/{agent_id}/sarvam-script")
-    def get_sarvam_script(agent_id: str, request: Request, ctx: OrgContext = Depends(org_access("agents.manage")),
-                          db: Session = Depends(get_db)):
+    def locked_settings(db, org) -> dict:
+        """The organization's settings as they are now, locked until commit. They hold the Sarvam login, script
+        backups and access switches together, so writing an older copy back would lose someone else's change."""
+        db.refresh(org, with_for_update=True)
+        return dict(org.settings or {})
+
+    def script_shared(org, agent_id: str) -> bool:
+        return agent_id in ((org.settings or {}).get(SCRIPT_SHARED) or [])
+
+    def assigned_script_agent(db, ctx, agent_id: str) -> Agent:
+        """The agent, for a user who has it assigned now and whose owner opened the script to assigned people."""
+        if not entitlements(db, ctx.org.id, ctx.user.id, agent_id):
+            raise HTTPException(status_code=404, detail="Not found.")
+        if not script_shared(ctx.org, agent_id):
+            raise HTTPException(status_code=403, detail="Only an owner or admin can change this agent's script. Ask "
+                                                        "them to turn on script editing for assigned people.")
+        return script_agent(db, ctx, agent_id)
+
+    def load_script(db, request, ctx, a: Agent) -> dict:
         from .sarvam_script import read_script
-        a = script_agent(db, ctx, agent_id)
         s = request.app.state.settings
+        db.commit()  # Sarvam takes seconds to answer: do not hold one of the few pool connections meanwhile
         script = sarvam_call(read_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, a.provider_app_id)
         return script_out(script, ctx.org, a, db)
 
-    @r.put("/agents/{agent_id}/sarvam-script")
-    def put_sarvam_script(agent_id: str, body: SarvamScriptIn, request: Request,
-                          ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+    def store_script(db, request, ctx, a: Agent, body: SarvamScriptIn, assigned: bool) -> dict:
         """Writes the Sarvam DRAFT. Calls keep using the committed version until Commit & publish."""
         from .sarvam_script import save_script
-        a = script_agent(db, ctx, agent_id)
         s = request.app.state.settings
+        db.commit()
         before, after, warning = sarvam_call(save_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
                                              a.provider_app_id, intro=body.intro,
                                              states=[x.model_dump() for x in body.states],
                                              global_prompt=body.global_prompt, global_sha=body.global_sha)
         if before != after:
-            settings = dict(ctx.org.settings or {})
+            settings = locked_settings(db, ctx.org)
             backups = dict(settings.get(SCRIPT_BACKUPS) or {})
             backups[a.id] = ([{"at": iso(utcnow()), "by": ctx.user.name or ctx.user.email,
                                "intro": before.get("intro"),
@@ -975,24 +994,32 @@ def build_agents_router() -> APIRouter:
         audit(db, request, "agent.sarvam_script_saved", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=a.id,
               details={"changed": before != after, "states": [x.name for x in body.states],
-                       "intro": before.get("intro") != after.get("intro")})
+                       "intro": before.get("intro") != after.get("intro"), "as_assigned_user": assigned})
         db.commit()
         return {**script_out(after, ctx.org, a, db), "changed": before != after, "warning": warning}
 
-    @r.post("/agents/{agent_id}/sarvam-script/commit")
-    def commit_sarvam_script(agent_id: str, body: SarvamCommitIn, request: Request,
-                             ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+    def publish_script(db, request, ctx, a: Agent, body: SarvamCommitIn, assigned: bool) -> dict:
         """Commits the Sarvam draft (a new immutable app version) and publishes it in DIDM in one step."""
         from .sarvam_script import commit_script
-        a = script_agent(db, ctx, agent_id)
         if a.status != "active":
             raise HTTPException(status_code=409, detail="Restore the agent before changing it.")
-        base = db.get(AgentVersion, a.published_version_id) if a.published_version_id else draft_of(db, a)
+
+        def current():
+            return db.get(AgentVersion, a.published_version_id) if a.published_version_id else draft_of(db, a)
+        base = current()
         if base is None:
             raise HTTPException(status_code=409, detail="Publish a first version of this agent before committing scripts.")
         s = request.app.state.settings
+        db.commit()
         app_version, variables = sarvam_call(commit_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
                                              a.provider_app_id, body.message.strip(), base.provider_app_version)
+        # Several people may commit: lock the agent, and never put an older script back over a newer one.
+        db.refresh(a, with_for_update=True)
+        base = current() or base
+        if (base.provider_app_version or 0) >= app_version:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Someone else published a newer script a moment ago. Reload from "
+                                                        "Sarvam to see it.")
         # Agents registered before variables could be fetched have none: take the ones Sarvam declares, so
         # campaigns fill course_interest, lead_note and the rest. A list an owner maintains is kept.
         schema = list(base.variable_schema or []) or ([] if schema_problems(variables) else variables)
@@ -1018,11 +1045,56 @@ def build_agents_router() -> APIRouter:
         audit(db, request, "agent_version.published", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent_version", target_id=v.id,
               details={"agent_id": a.id, "internal_version": v.internal_version, "provider_app_id": a.provider_app_id,
-                       "provider_app_version": app_version, "replaces": previous, "source": "sarvam_script_commit"})
+                       "provider_app_version": app_version, "replaces": previous, "source": "sarvam_script_commit",
+                       "as_assigned_user": assigned})
         db.commit()
-        db.refresh(v)
-        return {"app_version": app_version, "version": version_out(v),
+        return {"app_version": app_version,
                 "variables_added": [x["name"] for x in schema] if not base.variable_schema else []}
+
+    @r.get("/agents/{agent_id}/sarvam-script")
+    def get_sarvam_script(agent_id: str, request: Request, ctx: OrgContext = Depends(org_access("agents.manage")),
+                          db: Session = Depends(get_db)):
+        return load_script(db, request, ctx, script_agent(db, ctx, agent_id))
+
+    @r.put("/agents/{agent_id}/sarvam-script")
+    def put_sarvam_script(agent_id: str, body: SarvamScriptIn, request: Request,
+                          ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        return store_script(db, request, ctx, script_agent(db, ctx, agent_id), body, assigned=False)
+
+    @r.post("/agents/{agent_id}/sarvam-script/commit")
+    def commit_sarvam_script(agent_id: str, body: SarvamCommitIn, request: Request,
+                             ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        return publish_script(db, request, ctx, script_agent(db, ctx, agent_id), body, assigned=False)
+
+    @r.put("/agents/{agent_id}/sarvam-script/access")
+    def put_script_access(agent_id: str, body: ScriptAccessIn, request: Request,
+                          ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        """Lets everyone who has this agent assigned change and publish its script (for all calls), or stops it."""
+        a = script_agent(db, ctx, agent_id)
+        settings = locked_settings(db, ctx.org)
+        shared = [x for x in settings.get(SCRIPT_SHARED) or [] if x != a.id]
+        settings[SCRIPT_SHARED] = shared + ([a.id] if body.assigned_can_edit else [])
+        ctx.org.settings = settings
+        audit(db, request, "agent.sarvam_script_access_changed", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="agent", target_id=a.id, details={"assigned_can_edit": body.assigned_can_edit})
+        db.commit()
+        return {"assigned_can_edit": body.assigned_can_edit}
+
+    # The same editor for people who have the agent assigned; every request checks assignment and switch again.
+    @r.get("/my/agents/{agent_id}/sarvam-script")
+    def get_my_sarvam_script(agent_id: str, request: Request, ctx: OrgContext = Depends(org_access("training.self")),
+                             db: Session = Depends(get_db)):
+        return load_script(db, request, ctx, assigned_script_agent(db, ctx, agent_id))
+
+    @r.put("/my/agents/{agent_id}/sarvam-script")
+    def put_my_sarvam_script(agent_id: str, body: SarvamScriptIn, request: Request,
+                             ctx: OrgContext = Depends(org_access("training.self")), db: Session = Depends(get_db)):
+        return store_script(db, request, ctx, assigned_script_agent(db, ctx, agent_id), body, assigned=True)
+
+    @r.post("/my/agents/{agent_id}/sarvam-script/commit")
+    def commit_my_sarvam_script(agent_id: str, body: SarvamCommitIn, request: Request,
+                                ctx: OrgContext = Depends(org_access("training.self")), db: Session = Depends(get_db)):
+        return publish_script(db, request, ctx, assigned_script_agent(db, ctx, agent_id), body, assigned=True)
 
     @r.get("/agents")
     def list_agents(status: str = "active", q: str = "", category: str = "", limit: int = 50, offset: int = 0,
@@ -1091,7 +1163,7 @@ def build_agents_router() -> APIRouter:
                   "open_assignments": db.scalar(select(func.count(AgentAssignment.id)).where(
                       AgentAssignment.agent_id == a.id, *_open(AgentAssignment, utcnow()))) or 0}
         return {**agent_out(a, pub, draft_of(db, a)), "counts": counts,
-                "provider_app_id_locked": pub is not None}
+                "provider_app_id_locked": pub is not None, "script_shared": script_shared(ctx.org, a.id)}
 
     @r.patch("/agents/{agent_id}")
     def update_agent(agent_id: str, body: AgentPatch, request: Request,
@@ -1636,7 +1708,7 @@ def build_agents_router() -> APIRouter:
         ents = entitlements(db, ctx.org.id, ctx.user.id, agent_id)
         if not ents:
             raise HTTPException(status_code=404, detail="Not found.")
-        return my_agent_out(db, ents[0], with_scenarios=True)
+        return {**my_agent_out(db, ents[0], with_scenarios=True), "script_editable": script_shared(ctx.org, agent_id)}
 
     def my_training_profile(db: Session, ctx: OrgContext, agent_id: str, create: bool = False):
         # The entitlement is deliberately checked on every operation. A saved profile does not preserve

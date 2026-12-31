@@ -145,7 +145,7 @@ function AgentDetailView({ membership, agentId, tab }: { membership: Membership;
             onSaved={(a) => setData((prev) => ({ ...(prev as AgentDetail), ...a }))}
           />
         )}
-        {current === 'script' && <SarvamScript orgId={orgId} agent={agent} onChanged={changed} />}
+        {current === 'script' && <SarvamScript orgId={orgId} agent={agent} shared={agent.script_shared} onChanged={changed} />}
         {current === 'configuration' && <DraftEditor orgId={orgId} agent={agent} canManage={canManage} onChanged={changed} />}
         {current === 'training' && <AgentTraining orgId={orgId} agent={agent} canManage={canManage} onChanged={changed} />}
         {current === 'versions' && (

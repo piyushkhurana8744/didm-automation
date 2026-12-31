@@ -12,6 +12,7 @@ import { OrgGate } from '@/components/OrgGate';
 import { PageHeader } from '@/components/PageHeader';
 import { Spinner } from '@/components/Spinner';
 import { WithQuery } from '@/components/WithQuery';
+import { SarvamScript } from '@/components/agent/SarvamScript';
 import { StartPractice } from '@/components/training/StartPractice';
 import { PersonalAgentTraining } from '@/components/training/PersonalAgentTraining';
 
@@ -66,6 +67,8 @@ function MyAgentView({ membership, agentId }: { membership: Membership; agentId:
         </p>
         <StartPractice orgId={orgId} agent={data} />
       </section>
+
+      {data.script_editable && <SarvamScript orgId={orgId} agent={data} assigned canConnect={membership.permissions.includes('agents.manage')} onChanged={() => reload()} />}
 
       <PersonalAgentTraining orgId={orgId} agentId={data.id} variableSchema={data.version.variable_schema ?? []} />
 

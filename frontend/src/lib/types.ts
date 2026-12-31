@@ -278,6 +278,7 @@ export interface VersionListItem extends AgentVersion {
 }
 
 export interface AgentDetail extends Agent {
+  script_shared: boolean;
   published_version: AgentVersion | null;
   draft_version: AgentVersion | null;
   counts: { scenarios: number; open_assignments: number };
@@ -397,6 +398,7 @@ export interface MyScenario {
 }
 
 export interface MyAgentDetail extends MyAgent {
+  script_editable: boolean;
   scenarios: MyScenario[];
 }
 
