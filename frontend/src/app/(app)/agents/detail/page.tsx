@@ -20,6 +20,7 @@ import { WithQuery } from '@/components/WithQuery';
 import { AgentOverview } from '@/components/agent/AgentOverview';
 import { AgentTraining } from '@/components/agent/AgentTraining';
 import { DraftEditor } from '@/components/agent/DraftEditor';
+import { SarvamScript } from '@/components/agent/SarvamScript';
 import { ScenarioPanel } from '@/components/agent/ScenarioPanel';
 import { VersionHistory } from '@/components/agent/VersionHistory';
 
@@ -44,6 +45,7 @@ function AgentDetailView({ membership, agentId, tab }: { membership: Membership;
     { id: 'versions', label: 'Versions' },
     { id: 'scenarios', label: agent ? `Scenarios (${agent.counts.scenarios})` : 'Scenarios' },
   ];
+  if (canManage && agent?.provider === 'sarvam') tabs.splice(1, 0, { id: 'script', label: 'Sarvam script' });
   if (can('assignments.manage')) tabs.push({ id: 'assignments', label: agent ? `Assignments (${agent.counts.open_assignments})` : 'Assignments' });
   const current = tabs.some((t) => t.id === tab) ? tab : 'overview';
 
@@ -143,6 +145,7 @@ function AgentDetailView({ membership, agentId, tab }: { membership: Membership;
             onSaved={(a) => setData((prev) => ({ ...(prev as AgentDetail), ...a }))}
           />
         )}
+        {current === 'script' && <SarvamScript orgId={orgId} agent={agent} onChanged={changed} />}
         {current === 'configuration' && <DraftEditor orgId={orgId} agent={agent} canManage={canManage} onChanged={changed} />}
         {current === 'training' && <AgentTraining orgId={orgId} agent={agent} canManage={canManage} onChanged={changed} />}
         {current === 'versions' && (

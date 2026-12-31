@@ -112,7 +112,7 @@ function RegisterAgent({ membership }: { membership: Membership }) {
       </p>
       <PageHeader title="Register agent" description="Link a voice agent that already exists in Sarvam to this organization." />
       <div className="alert alert-info" role="note">
-        <strong>Registering does not create or change the agent at Sarvam.</strong> Connect Sarvam for read-only auto-fetch, then paste the agent ID.
+        <strong>Registering does not create or change the agent at Sarvam.</strong> Connect Sarvam to auto-fetch details (and later edit the script from the agent’s “Sarvam script” tab), then paste the agent ID.
         <div className="form-actions">
           <Button type="button" variant="secondary" size="sm" busy={connecting} onClick={connectSarvam} disabled={sarvam?.configured === false}>
             {sarvam?.connected ? 'Reconnect Sarvam' : 'Connect Sarvam'}

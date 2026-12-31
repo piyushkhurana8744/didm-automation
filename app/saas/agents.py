@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -495,6 +496,22 @@ class AgentPatch(BaseModel):
     channels: list[str] | None = Field(default=None, max_length=len(CHANNELS))
 
 
+class ScriptStateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    instructions: str = Field(default="", max_length=60_000)
+
+
+class SarvamScriptIn(BaseModel):
+    intro: str | None = Field(default=None, max_length=2_000)
+    intro_languages: dict[str, str] | None = None
+    states: list[ScriptStateIn] = Field(default_factory=list, max_length=50)
+    global_prompt: str | None = Field(default=None, max_length=60_000)
+
+
+class SarvamCommitIn(BaseModel):
+    message: str = Field(default="", max_length=500)
+
+
 class NewDraftIn(BaseModel):
     based_on_version_id: str | None = Field(default=None, max_length=36)
 
@@ -869,6 +886,112 @@ def build_agents_router() -> APIRouter:
             return fetch_agent(ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, app_id)
         except SarvamMCPError as exc:
             raise HTTPException(status_code=502, detail=str(exc))
+
+    # ---------- Sarvam script (intro + instructions) edited from DIDM ----------
+    SCRIPT_BACKUPS = "sarvam_script_backups"
+
+    def script_agent(db, ctx, agent_id) -> Agent:
+        a = agent_for(db, ctx, agent_id)
+        if a.provider != "sarvam" or not a.provider_app_id:
+            raise HTTPException(status_code=409, detail="This agent is not linked to a Sarvam app.")
+        return a
+
+    def script_backups(org, agent_id) -> list:
+        return list(((org.settings or {}).get(SCRIPT_BACKUPS) or {}).get(agent_id) or [])
+
+    def script_out(script: dict, org, a: Agent, db) -> dict:
+        pub = db.get(AgentVersion, a.published_version_id) if a.published_version_id else None
+        return {"intro": script.get("intro"), "intro_languages": script.get("intro_languages"),
+                "states": script.get("states") or [], "global_prompt": script.get("global_prompt"),
+                "latest_version": script.get("latest_version"),
+                "published_app_version": pub.provider_app_version if pub else None,
+                "backups": script_backups(org, a.id)}
+
+    def sarvam_call(fn, *args, **kwargs):
+        from .sarvam_mcp import SarvamMCPError
+        try:
+            return fn(*args, **kwargs)
+        except SarvamMCPError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="Sarvam could not be reached. Try again in a minute.")
+
+    @r.get("/agents/{agent_id}/sarvam-script")
+    def get_sarvam_script(agent_id: str, request: Request, ctx: OrgContext = Depends(org_access("agents.manage")),
+                          db: Session = Depends(get_db)):
+        from .sarvam_script import read_script
+        a = script_agent(db, ctx, agent_id)
+        s = request.app.state.settings
+        _, script = sarvam_call(read_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, a.provider_app_id)
+        return script_out(script, ctx.org, a, db)
+
+    @r.put("/agents/{agent_id}/sarvam-script")
+    def put_sarvam_script(agent_id: str, body: SarvamScriptIn, request: Request,
+                          ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        """Writes the Sarvam DRAFT. Calls keep using the committed version until Commit & publish."""
+        from .sarvam_script import save_script
+        a = script_agent(db, ctx, agent_id)
+        s = request.app.state.settings
+        before, after = sarvam_call(save_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
+                                    a.provider_app_id, intro=body.intro, intro_languages=body.intro_languages,
+                                    states=[x.model_dump() for x in body.states] or None,
+                                    global_prompt=body.global_prompt)
+        if before != after:
+            settings = dict(ctx.org.settings or {})
+            backups = dict(settings.get(SCRIPT_BACKUPS) or {})
+            backups[a.id] = ([{"at": iso(utcnow()), "by": ctx.user.name or ctx.user.email,
+                               "intro": before.get("intro"), "intro_languages": before.get("intro_languages"),
+                               "states": before.get("states") or [], "global_prompt": before.get("global_prompt")}]
+                             + list(backups.get(a.id) or []))[:5]
+            settings[SCRIPT_BACKUPS] = backups
+            ctx.org.settings = settings
+        audit(db, request, "agent.sarvam_script_saved", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="agent", target_id=a.id,
+              details={"changed": before != after, "states": [x.name for x in body.states],
+                       "intro": body.intro is not None or body.intro_languages is not None})
+        db.commit()
+        return {**script_out(after, ctx.org, a, db), "changed": before != after}
+
+    @r.post("/agents/{agent_id}/sarvam-script/commit")
+    def commit_sarvam_script(agent_id: str, body: SarvamCommitIn, request: Request,
+                             ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        """Commits the Sarvam draft (a new immutable app version) and publishes it in DIDM in one step."""
+        from .sarvam_script import commit_script
+        a = script_agent(db, ctx, agent_id)
+        if a.status != "active":
+            raise HTTPException(status_code=409, detail="Restore the agent before changing it.")
+        base = db.get(AgentVersion, a.published_version_id) if a.published_version_id else draft_of(db, a)
+        if base is None:
+            raise HTTPException(status_code=409, detail="Publish a first version of this agent before committing scripts.")
+        s = request.app.state.settings
+        app_version = sarvam_call(commit_script, ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url,
+                                  a.provider_app_id, body.message.strip())
+        now = utcnow()
+        v = AgentVersion(organization_id=ctx.org.id, agent_id=a.id, internal_version=next_number(db, a),
+                         provider_app_version=app_version,
+                         configuration_snapshot=dict(base.configuration_snapshot or {}),
+                         variable_schema=list(base.variable_schema or []),
+                         knowledge_base_reference=base.knowledge_base_reference or "",
+                         rubric_reference=base.rubric_reference or "",
+                         behavior_snapshot=dict(base.behavior_snapshot or {}),
+                         notes=(body.message.strip() or "Script changed from DIDM") + f" (Sarvam v{app_version})",
+                         release_state="draft", status="draft", based_on_version_id=base.id, created_by=ctx.user.id)
+        problems = publish_problems(a, v)
+        if problems:
+            raise HTTPException(status_code=422, detail=f"Sarvam version {app_version} was committed, but DIDM could "
+                                                        "not publish it: " + " ".join(problems))
+        v.status, v.published_at, v.published_by = "published", now, ctx.user.id
+        db.add(v)
+        db.flush()
+        previous = a.published_version_id
+        db.execute(update(Agent).where(Agent.id == a.id).values(published_version_id=v.id, updated_at=now))
+        audit(db, request, "agent_version.published", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="agent_version", target_id=v.id,
+              details={"agent_id": a.id, "internal_version": v.internal_version, "provider_app_id": a.provider_app_id,
+                       "provider_app_version": app_version, "replaces": previous, "source": "sarvam_script_commit"})
+        db.commit()
+        db.refresh(v)
+        return {"app_version": app_version, "version": version_out(v)}
 
     @r.get("/agents")
     def list_agents(status: str = "active", q: str = "", category: str = "", limit: int = 50, offset: int = 0,

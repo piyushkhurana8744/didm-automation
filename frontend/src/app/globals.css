@@ -2381,3 +2381,10 @@ fieldset.checklist, fieldset.fieldset { background: var(--surface-2); }
 .knowledge-list-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1.2rem; }
 .knowledge-list-head h3 { margin: 0; }
 .knowledge-preview { margin: 0.35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Sarvam script editor */
+.sarvam-script h3 { margin: 1.4rem 0 0.2rem; font-size: 1rem; }
+.sarvam-script-versions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.6rem 0 0; }
+.sarvam-script textarea.mono-ish { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; line-height: 1.5; }
+.sarvam-script-backups { margin-top: 1.4rem; }
+.sarvam-script-backups summary { cursor: pointer; font-weight: 600; }
