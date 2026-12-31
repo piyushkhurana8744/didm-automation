@@ -36,11 +36,15 @@ def personal_training_context(profile, limit: int = 12_000) -> str:
         "HIGHEST PRIORITY — LATEST CALL-SPECIFIC CONTEXT\n"
         "Use the facts below for this call. They override conflicting dates, timings, venues, prices, "
         "or event details from the base prompt, older notes, and knowledge bases. Never replace an exact "
-        "date below with 'today' or another inferred date. If two sources conflict, the first source below "
-        "is the newest and wins."
+        "date below with 'today' or another inferred date. Among the SOURCES, the first one is the newest "
+        "and wins on conflict.\n"
+        "This is the complete, current set of personal notes. Anything you were told in earlier calls or "
+        "in earlier versions of these notes that is not repeated below has been removed on purpose: forget "
+        "it and do not mention it."
     ]
     if profile and (profile.instructions or "").strip():
-        parts.append("CONTENT TYPE: INSTRUCTIONS\n" + profile.instructions.strip())
+        parts.append("CONTENT TYPE: INSTRUCTIONS (current standing rules, kept up to date by the trainee)\n"
+                     + profile.instructions.strip())
     # Sources are append-only in the profile. Send newest first so corrections survive the context cap
     # and have deterministic precedence over older material that the trainee has not removed yet.
     for position, source in enumerate(reversed((profile.sources or []) if profile else [])):

@@ -36,7 +36,8 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
   const [text, setText] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState<'save' | 'text' | 'pdf' | 'image' | 'transcript' | 'delete' | null>(null);
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'text' | 'pdf' | 'image' | 'transcript' | 'delete' | 'clear' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -73,8 +74,8 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
   async function addText(e: FormEvent) {
     e.preventDefault(); resetMessages(); setBusy('text');
     try {
-      await api.post(orgPath(orgId, `${base}/text`), { title, text });
-      setTitle(''); setText(''); setNotice('Training text added.'); profile.reload();
+      await api.post(orgPath(orgId, `${base}/text`), { title, text, replace });
+      setTitle(''); setText(''); setNotice(replace ? 'Old knowledge removed. Only this text will be sent from the next call.' : 'Training text added.'); setReplace(false); profile.reload();
     } catch (err) { setError(errorMessage(err)); } finally { setBusy(null); }
   }
 
@@ -90,19 +91,19 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
     setBusy(isPdf ? 'pdf' : isImage ? 'image' : 'text');
     try {
       if (isPdf) {
-        await api.post(orgPath(orgId, `${base}/pdf`), { filename: file.name, content_base64: bytesToBase64(await file.arrayBuffer()) });
+        await api.post(orgPath(orgId, `${base}/pdf`), { filename: file.name, content_base64: bytesToBase64(await file.arrayBuffer()), replace });
         setNotice('PDF ready. Its extracted text will be sent to Sarvam on your next call.');
       } else if (isImage) {
-        await api.post(orgPath(orgId, `${base}/image`), { filename: file.name, content_base64: bytesToBase64(await file.arrayBuffer()) });
+        await api.post(orgPath(orgId, `${base}/image`), { filename: file.name, content_base64: bytesToBase64(await file.arrayBuffer()), replace });
         setNotice('Image ready. Its detected text will be sent to Sarvam on your next call.');
       } else {
         const content = (await file.text()).trim();
         if (!content) { setError('This text file is empty.'); return; }
         if (content.length > 30000) { setError('Text files can contain at most 30,000 characters.'); return; }
-        await api.post(orgPath(orgId, `${base}/text`), { title: file.name, text: content });
+        await api.post(orgPath(orgId, `${base}/text`), { title: file.name, text: content, replace });
         setNotice('Text file ready. It will be sent to Sarvam on your next call.');
       }
-      profile.reload();
+      setReplace(false); profile.reload();
     } catch (err) { setError(errorMessage(err)); } finally { setBusy(null); }
   }
 
@@ -121,8 +122,8 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
     if (!sessionId) return;
     resetMessages(); setBusy('transcript');
     try {
-      await api.post(orgPath(orgId, `${base}/transcript`), { session_id: sessionId });
-      setSessionId(''); setNotice('Your call transcript was added.'); profile.reload();
+      await api.post(orgPath(orgId, `${base}/transcript`), { session_id: sessionId, replace });
+      setSessionId(''); setReplace(false); setNotice('Your call transcript was added.'); profile.reload();
     } catch (err) { setError(errorMessage(err)); } finally { setBusy(null); }
   }
 
@@ -133,6 +134,17 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
       setNotice('Training source removed.'); profile.reload();
     } catch (err) { setError(errorMessage(err)); } finally { setBusy(null); }
   }
+
+  async function clearAll() {
+    if (!window.confirm(`Remove all ${data?.sources.length ?? 0} knowledge sources? The agent will forget them from your next call. Your instructions above stay.`)) return;
+    resetMessages(); setBusy('clear');
+    try {
+      await api.delete(orgPath(orgId, `${base}/sources`));
+      setNotice('All knowledge removed. The agent will not use it from your next call.'); profile.reload();
+    } catch (err) { setError(errorMessage(err)); } finally { setBusy(null); }
+  }
+
+  const newestFirst = [...data.sources].reverse();
 
   return <section className="panel" aria-labelledby="personal-agent-training">
     <h2 id="personal-agent-training" className="panel-title">Train your assigned agent</h2>
@@ -185,11 +197,15 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
         <span className="field-hint">or click to choose · maximum 5 MB</span>
         <input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,text/plain,text/markdown,.pdf,.jpg,.jpeg,.png,.webp,.txt,.md" disabled={busy !== null} onChange={(e) => void uploadFile(e)} />
       </label>
+      <label className="checkbox-row knowledge-replace">
+        <input type="checkbox" checked={replace} disabled={busy !== null} onChange={(e) => setReplace(e.target.checked)} />
+        <span><strong>Forget older knowledge</strong> — the next text, file or transcript you add replaces everything listed below.{data.sources.length > 0 && ` (${data.sources.length} saved now)`}</span>
+      </label>
       <div className="knowledge-divider"><span>or paste text</span></div>
       <form className="form form-wide" onSubmit={addText}>
         <TextField label="Title" maxLength={200} placeholder="Example: Fees and admission rules" value={title} onChange={(e) => setTitle(e.target.value)} />
         <TextAreaField label="Information for the agent" rows={6} maxLength={30000} value={text} onChange={(e) => setText(e.target.value)} />
-        <Button type="submit" busy={busy === 'text'} disabled={busy !== null || !title.trim() || !text.trim()}>Add to agent knowledge</Button>
+        <Button type="submit" busy={busy === 'text'} disabled={busy !== null || !title.trim() || !text.trim()}>{replace ? 'Replace agent knowledge' : 'Add to agent knowledge'}</Button>
       </form>
     </section>
     <div className="form form-wide">
@@ -199,10 +215,16 @@ export function PersonalAgentTraining({ orgId, agentId, variableSchema }: { orgI
       ]} />
       <Button variant="secondary" busy={busy === 'transcript'} disabled={busy !== null || !sessionId} onClick={() => void importTranscript()}>Add transcript</Button>
     </div>
-    <h3>{deliveryReady ? 'Ready for the next call' : 'Saved — waiting for agent setup'} <span className={`badge ${deliveryReady ? 'badge-ok' : 'badge-warn'}`}>{data.sources.length}</span></h3>
+    <div className="knowledge-list-head">
+      <h3>{deliveryReady ? 'Ready for the next call' : 'Saved — waiting for agent setup'} <span className={`badge ${deliveryReady ? 'badge-ok' : 'badge-warn'}`}>{data.sources.length}</span></h3>
+      {data.sources.length > 1 && <Button size="sm" variant="danger" busy={busy === 'clear'} disabled={busy !== null} onClick={() => void clearAll()}>Remove all</Button>}
+    </div>
+    <p className="field-hint">Everything listed here is sent on every call. To make the agent forget something, remove it here: writing &ldquo;forget the old one&rdquo; in a new source does not work while the old source is still listed. The newest source wins when two disagree.</p>
     {data.sources.length === 0 ? <EmptyState title="No personal training sources yet." /> : <ul className="card-list">
-      {data.sources.map((source) => <li className="card" key={source.id}><div className="card-main">
-        <h4 className="card-title">{source.title}</h4><p className="card-meta"><span className="badge">{source.kind}</span> · {source.text.length.toLocaleString()} characters</p>
+      {newestFirst.map((source, i) => <li className="card" key={source.id}><div className="card-main">
+        <h4 className="card-title">{source.title} {i === 0 && data.sources.length > 1 && <span className="badge badge-ok">Newest · wins on conflict</span>}</h4>
+        <p className="card-meta"><span className="badge">{source.kind}</span> · {source.text.length.toLocaleString()} characters{source.created_at ? ` · added ${new Date(source.created_at).toLocaleString()}` : ''}</p>
+        <p className="muted small knowledge-preview">{source.text.slice(0, 160)}{source.text.length > 160 ? '…' : ''}</p>
       </div><Button size="sm" variant="danger" disabled={busy !== null} onClick={() => void remove(source.id)}>Remove</Button></li>)}
     </ul>}
   </section>;

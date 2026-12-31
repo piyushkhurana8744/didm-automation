@@ -548,20 +548,24 @@ class MyTrainingProfileIn(BaseModel):
 class MyTrainingTextIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=30_000)
+    replace: bool = False  # True: forget every earlier source and keep only this one.
 
 
 class MyTrainingPdfIn(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     content_base64: str = Field(min_length=1, max_length=7_000_000)
+    replace: bool = False
 
 
 class MyTrainingImageIn(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     content_base64: str = Field(min_length=1, max_length=7_000_000)
+    replace: bool = False
 
 
 class MyTrainingTranscriptIn(BaseModel):
     session_id: str = Field(max_length=36)
+    replace: bool = False
 
 
 class SarvamNameVariableIn(BaseModel):
@@ -1492,8 +1496,11 @@ def build_agents_router() -> APIRouter:
                 "sources": list(row.sources or []) if row else [],
                 "updated_at": iso(row.updated_at) if row else None}
 
-    def add_profile_source(row, source: dict):
-        sources = list(row.sources or [])
+    def add_profile_source(row, source: dict, replace: bool = False):
+        # replace=True is how a trainee makes the agent forget: older sources stop being sent at all.
+        # (Telling the agent "forget the previous one" in a new source cannot work, because the old
+        # source would still be sent with every call.)
+        sources = [] if replace else list(row.sources or [])
         sources.append(source)
         if sum(len(str(x.get("text") or "")) for x in sources) > 60_000:
             raise HTTPException(status_code=422, detail="Your personal agent training can contain at most 60,000 characters.")
@@ -1530,7 +1537,7 @@ def build_agents_router() -> APIRouter:
         text_value = body.text.strip()
         add_profile_source(row, {"id": hashlib.sha256((body.title + text_value + str(utcnow())).encode()).hexdigest()[:24],
                                  "kind": "text", "title": body.title.strip(), "text": text_value,
-                                 "created_at": iso(utcnow())})
+                                 "created_at": iso(utcnow())}, replace=body.replace)
         audit(db, request, "trainee.agent_training_source_added", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=agent_id, details={"kind": "text"})
         db.commit()
@@ -1559,7 +1566,7 @@ def build_agents_router() -> APIRouter:
         extracted = extracted[:30_000]
         add_profile_source(row, {"id": hashlib.sha256(raw).hexdigest()[:24], "kind": "pdf",
                                  "title": body.filename.strip(), "text": extracted,
-                                 "sha256": hashlib.sha256(raw).hexdigest(), "created_at": iso(utcnow())})
+                                 "sha256": hashlib.sha256(raw).hexdigest(), "created_at": iso(utcnow())}, replace=body.replace)
         audit(db, request, "trainee.agent_training_source_added", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=agent_id, details={"kind": "pdf", "size_bytes": len(raw)})
         db.commit()
@@ -1595,7 +1602,7 @@ def build_agents_router() -> APIRouter:
         extracted = extracted[:30_000]
         digest = hashlib.sha256(raw).hexdigest()
         add_profile_source(row, {"id": digest[:24], "kind": "image", "title": body.filename.strip(),
-                                 "text": extracted, "sha256": digest, "created_at": iso(utcnow())})
+                                 "text": extracted, "sha256": digest, "created_at": iso(utcnow())}, replace=body.replace)
         audit(db, request, "trainee.agent_training_source_added", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=agent_id, details={"kind": "image", "size_bytes": len(raw)})
         db.commit()
@@ -1621,7 +1628,7 @@ def build_agents_router() -> APIRouter:
             raise HTTPException(status_code=409, detail="This call transcript is empty.")
         add_profile_source(row, {"id": hashlib.sha256((session.id + value).encode()).hexdigest()[:24],
                                  "kind": "transcript", "title": f"Practice call {session.created_at.date().isoformat()}",
-                                 "text": value, "session_id": session.id, "created_at": iso(utcnow())})
+                                 "text": value, "session_id": session.id, "created_at": iso(utcnow())}, replace=body.replace)
         audit(db, request, "trainee.agent_training_source_added", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=agent_id, details={"kind": "transcript", "session_id": session.id})
         db.commit()
@@ -1639,6 +1646,20 @@ def build_agents_router() -> APIRouter:
         row.sources, row.updated_at = kept, utcnow()
         audit(db, request, "trainee.agent_training_source_removed", actor=ctx.user, organization_id=ctx.org.id,
               target_type="agent", target_id=agent_id, details={"source_id": source_id})
+        db.commit()
+        return profile_out(row)
+
+    @r.delete("/my/agents/{agent_id}/training-profile/sources")
+    def clear_my_training_sources(agent_id: str, request: Request,
+                                  ctx: OrgContext = Depends(org_access("training.self")), db: Session = Depends(get_db)):
+        """Forget all saved knowledge for this agent (instructions are kept; edit them separately)."""
+        row = my_training_profile(db, ctx, agent_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Not found.")
+        removed = len(row.sources or [])
+        row.sources, row.updated_at = [], utcnow()
+        audit(db, request, "trainee.agent_training_sources_cleared", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="agent", target_id=agent_id, details={"removed": removed})
         db.commit()
         return profile_out(row)
 

@@ -2373,3 +2373,11 @@ fieldset.checklist, fieldset.fieldset { background: var(--surface-2); }
   .cc-mode-switch { grid-template-columns: 1fr; }
   .cc-go { width: 100%; }
 }
+
+/* Personal agent training: forgetting old knowledge */
+.knowledge-replace { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.9rem 0 0.2rem; padding: 0.75rem 0.9rem;
+  border: 1px solid #fecaca; background: #fef2f2; border-radius: 10px; font-size: 0.9rem; cursor: pointer; }
+.knowledge-replace input { margin-top: 0.2rem; accent-color: #dc2626; }
+.knowledge-list-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1.2rem; }
+.knowledge-list-head h3 { margin: 0; }
+.knowledge-preview { margin: 0.35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
