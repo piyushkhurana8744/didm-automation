@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '@/lib/api';
 import { APP_ID_RE, CHANNEL_LABELS, CHANNELS, orgPath, parseOptionalInt } from '@/lib/agents';
 import type { Agent, Channel, Membership } from '@/lib/types';
+import { SarvamConnect } from '@/components/agent/SarvamConnect';
 import { Button } from '@/components/Button';
 import { CheckboxField, FormError, TextAreaField, TextField } from '@/components/Field';
 import { OrgGate } from '@/components/OrgGate';
@@ -28,7 +29,6 @@ function RegisterAgent({ membership }: { membership: Membership }) {
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sarvam, setSarvam] = useState<SarvamStatus | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [fetchedSchema, setFetchedSchema] = useState<Record<string, unknown>[]>([]);
   const [fetchNotice, setFetchNotice] = useState<string | null>(null);
@@ -39,18 +39,6 @@ function RegisterAgent({ membership }: { membership: Membership }) {
     if (result === 'connected') setFetchNotice('Sarvam connected. Paste the agent ID and fetch its details.');
     if (result === 'error') setFormError('Sarvam login was not completed. Please try connecting again.');
   }, [orgId]);
-
-  async function connectSarvam() {
-    setConnecting(true);
-    setFormError(null);
-    try {
-      const out = await api.post<{ authorization_url: string }>(orgPath(orgId, '/integrations/sarvam/connect'));
-      window.location.assign(out.authorization_url);
-    } catch (err) {
-      setFormError(errorMessage(err));
-      setConnecting(false);
-    }
-  }
 
   async function fetchFromSarvam() {
     if (!appId.trim() || !APP_ID_RE.test(appId.trim())) {
@@ -114,9 +102,10 @@ function RegisterAgent({ membership }: { membership: Membership }) {
       <div className="alert alert-info" role="note">
         <strong>Registering does not create or change the agent at Sarvam.</strong> Connect Sarvam to auto-fetch details (and later edit the script from the agent’s “Sarvam script” tab), then paste the agent ID.
         <div className="form-actions">
-          <Button type="button" variant="secondary" size="sm" busy={connecting} onClick={connectSarvam} disabled={sarvam?.configured === false}>
-            {sarvam?.connected ? 'Reconnect Sarvam' : 'Connect Sarvam'}
-          </Button>
+          {sarvam?.configured !== false && <SarvamConnect orgId={orgId} connected={sarvam?.connected} onConnected={() => {
+            setFormError(null);
+            api.get<SarvamStatus>(orgPath(orgId, '/integrations/sarvam/status')).then(setSarvam).catch(() => setSarvam(null));
+          }} />}
           {sarvam?.connected && <span className="small">Connected</span>}
           {sarvam?.configured === false && <span className="small">Server setup required: SARVAM_MCP_ENCRYPTION_KEY</span>}
         </div>

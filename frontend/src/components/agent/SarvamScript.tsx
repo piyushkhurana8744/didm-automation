@@ -8,6 +8,7 @@ import { Button } from '../Button';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { FormError, FormSuccess, TextAreaField, TextField } from '../Field';
 import { Spinner } from '../Spinner';
+import { SarvamConnect } from './SarvamConnect';
 
 interface ScriptState { name: string; instructions: string }
 interface Backup { at: string; by: string; intro: string | null; intro_languages: Record<string, string> | null; states: ScriptState[]; global_prompt: string | null }
@@ -31,7 +32,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
   const [states, setStates] = useState<ScriptState[]>([]);
   const [globalPrompt, setGlobalPrompt] = useState<string | null>(null);
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | 'connect' | null>(null);
+  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmCommit, setConfirmCommit] = useState(false);
@@ -52,14 +53,6 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       const s = await api.get<Script>(base);
       setScript(s); fill(s);
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
-  }
-
-  async function connect() {
-    setBusy('connect'); setError(null);
-    try {
-      const out = await api.post<{ authorization_url: string }>(orgPath(orgId, '/integrations/sarvam/connect'));
-      window.location.assign(out.authorization_url);
-    } catch (e) { setError(errorMessage(e)); setBusy(null); }
   }
 
   async function save() {
@@ -100,7 +93,6 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
           <p className="muted">Change what <strong>{agent.name}</strong> says first and how it behaves, then commit. This edits the agent at Sarvam, for every call (not one trainee).</p>
         </div>
         <div className="row">
-          {notConnected && <Button variant="secondary" busy={busy === 'connect'} disabled={busy !== null} onClick={() => void connect()}>Connect Sarvam</Button>}
           <Button variant={script ? 'secondary' : 'primary'} busy={busy === 'load'} disabled={busy !== null} onClick={() => void load()}>
             {script ? 'Reload from Sarvam' : 'Load script from Sarvam'}
           </Button>
@@ -108,7 +100,10 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       </div>
       <FormError message={error} />
       <FormSuccess message={notice} />
-      {notConnected && <p className="field-hint">Sarvam login lasts 24 hours. After logging in you return to the Agents page; open this tab again and press Load.</p>}
+      {notConnected && <>
+        <p className="field-hint">Sarvam login lasts 24 hours, then connect again.</p>
+        <SarvamConnect orgId={orgId} onConnected={() => void load()} />
+      </>}
       {busy === 'load' && !script && <Spinner label="Reading the agent from Sarvam" />}
 
       {script && <>

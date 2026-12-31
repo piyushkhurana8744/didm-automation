@@ -508,6 +508,10 @@ class SarvamScriptIn(BaseModel):
     global_prompt: str | None = Field(default=None, max_length=60_000)
 
 
+class SarvamCompleteIn(BaseModel):
+    url: str = Field(min_length=1, max_length=4000)
+
+
 class SarvamCommitIn(BaseModel):
     message: str = Field(default="", max_length=500)
 
@@ -846,18 +850,36 @@ def build_agents_router() -> APIRouter:
     @r.post("/integrations/sarvam/connect")
     def connect_sarvam(request: Request, ctx: OrgContext = Depends(org_access("agents.manage")),
                        db: Session = Depends(get_db)):
-        from .sarvam_mcp import SarvamMCPError, begin
+        from .sarvam_mcp import SarvamMCPError, begin_any
         s = request.app.state.settings
         base = s.public_base_url or str(request.base_url).rstrip("/")
         callback_url = f"{base}/api/v1/organizations/{ctx.org.id}/integrations/sarvam/callback"
         try:
-            authorization_url = begin(ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, callback_url)
+            authorization_url, manual = begin_any(ctx.org, s.sarvam_mcp_encryption_key, s.sarvam_mcp_url, callback_url)
         except SarvamMCPError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         audit(db, request, "sarvam.connection_started", actor=ctx.user, organization_id=ctx.org.id,
-              target_type="organization", target_id=ctx.org.id)
+              target_type="organization", target_id=ctx.org.id, details={"manual": manual})
         db.commit()
-        return {"authorization_url": authorization_url}
+        return {"authorization_url": authorization_url, "manual": manual}
+
+    @r.post("/integrations/sarvam/complete")
+    def complete_sarvam(body: SarvamCompleteIn, request: Request,
+                        ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        """Finish a loopback login: the user pastes the address Sarvam redirected their browser to."""
+        from .sarvam_mcp import SarvamMCPError, callback, code_from_pasted
+        s = request.app.state.settings
+        try:
+            code, state = code_from_pasted(body.url)
+            callback(ctx.org, s.sarvam_mcp_encryption_key, code, state)
+        except SarvamMCPError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except (KeyError, httpx.HTTPError):
+            raise HTTPException(status_code=422, detail="Sarvam login could not be completed. Press Connect Sarvam and try again.")
+        audit(db, request, "sarvam.connected", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="organization", target_id=ctx.org.id, details={"manual": True})
+        db.commit()
+        return {"connected": True}
 
     @r.get("/integrations/sarvam/callback")
     def sarvam_callback(request: Request, code: str = "", state: str = "", error: str = "",

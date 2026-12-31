@@ -136,3 +136,26 @@ def test_owner_edits_commits_and_publishes_from_didm(world, monkeypatch):
     assert a.trainee.get(base).status_code == 403
     bad = a.owner.put(base, {"states": [{"name": "missing", "instructions": "x"}]})
     assert bad.status_code == 502 and "Unknown state" in bad.json()["detail"]
+
+
+def test_complete_endpoint_accepts_pasted_loopback_address(world, monkeypatch):
+    from app.db import SessionLocal
+    from app.saas.models import Organization
+    a = world.a
+    world.app.state.settings.sarvam_mcp_encryption_key = SECRET
+    with SessionLocal() as db:
+        org = db.get(Organization, a.id)
+        sarvam_mcp._save(org, SECRET, {"client": {"client_id": "cid"}, "pending": {
+            "state": "st8", "verifier": "v", "redirect_uri": sarvam_mcp.LOOPBACK_REDIRECT,
+            "token_endpoint": "https://login.test/token", "created_at": int(time.time())}})
+        db.commit()
+    real_client = httpx.Client
+    monkeypatch.setattr(sarvam_mcp.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"access_token": "tok", "expires_in": 86400}))))
+    url = f"{a.base}/integrations/sarvam/complete"
+    bad = a.owner.post(url, {"url": "http://127.0.0.1:8976/sarvam/callback?code=x&state=wrong"})
+    assert bad.status_code == 422 and "state" in bad.json()["detail"]
+    ok = a.owner.post(url, {"url": f"{sarvam_mcp.LOOPBACK_REDIRECT}?code=abc&state=st8"})
+    assert ok.status_code == 200, ok.text
+    assert a.owner.get(f"{a.base}/integrations/sarvam/status").json()["connected"] is True
+    assert a.trainee.post(url, {"url": "x?code=a&state=b"}).status_code == 403

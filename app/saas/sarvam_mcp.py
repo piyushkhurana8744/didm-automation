@@ -86,12 +86,14 @@ def begin(org, secret: str, mcp_url: str, redirect_uri: str, client: httpx.Clien
         raise SarvamMCPError("Sarvam OAuth does not advertise dynamic client registration.")
     existing = _load(org, secret)
     client_info = existing.get("client") or {}
-    if not client_info.get("client_id"):
+    # A client is registered for exactly one redirect URI; register again when the redirect changes.
+    if not client_info.get("client_id") or client_info.get("didm_redirect_uri", redirect_uri) != redirect_uri:
         client_info = _json(http.post(registration, json={
             "client_name": "DIDM Agent Registry", "redirect_uris": [redirect_uri],
             "grant_types": ["authorization_code"], "response_types": ["code"],
             "token_endpoint_auth_method": "none",
         }), "client registration")
+        client_info["didm_redirect_uri"] = redirect_uri
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     scope = " ".join(resource.get("scopes_supported") or auth.get("scopes_supported") or [])
@@ -104,6 +106,36 @@ def begin(org, secret: str, mcp_url: str, redirect_uri: str, client: httpx.Clien
     if scope:
         query["scope"] = scope
     return f"{auth['authorization_endpoint']}?{urlencode(query)}"
+
+
+# Sarvam only registers redirect URIs on loopback (or ones it allow-lists). A hosted DIDM therefore uses a
+# loopback redirect: the browser lands on a page that does not load, and the user pastes that address back.
+LOOPBACK_REDIRECT = "http://127.0.0.1:8976/sarvam/callback"
+
+
+def begin_any(org, secret: str, mcp_url: str, web_redirect: str, loopback_redirect: str = LOOPBACK_REDIRECT,
+              client: httpx.Client | None = None) -> tuple[str, bool]:
+    """(authorization URL, manual). manual=True: the user must paste the final address back into DIDM."""
+    # Always try the normal redirect first, so it takes over by itself once Sarvam allow-lists DIDM.
+    try:
+        return begin(org, secret, mcp_url, web_redirect, client), False
+    except SarvamMCPError as exc:
+        if "redirect_uri" not in str(exc) and "(400)" not in str(exc):
+            raise
+    return begin(org, secret, mcp_url, loopback_redirect, client), True
+
+
+def code_from_pasted(value: str) -> tuple[str, str]:
+    """The pasted address (or just its query) -> (code, state)."""
+    text = (value or "").strip()
+    query = parse_qs(urlparse(text).query if "?" in text or "://" in text else text.lstrip("?"))
+    if query.get("error"):
+        raise SarvamMCPError("Sarvam login was not approved: " + query["error"][0])
+    code, state = (query.get("code") or [""])[0], (query.get("state") or [""])[0]
+    if not code or not state:
+        raise SarvamMCPError("Paste the full address from the tab Sarvam opened after you approved "
+                             "(it starts with http://127.0.0.1 and contains code= and state=).")
+    return code, state
 
 
 def callback(org, secret: str, code: str, state: str, client: httpx.Client | None = None) -> None:

@@ -2388,3 +2388,9 @@ fieldset.checklist, fieldset.fieldset { background: var(--surface-2); }
 .sarvam-script textarea.mono-ish { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; line-height: 1.5; }
 .sarvam-script-backups { margin-top: 1.4rem; }
 .sarvam-script-backups summary { cursor: pointer; font-weight: 600; }
+
+/* Sarvam connect (loopback paste flow) */
+.sarvam-connect { display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; }
+.sarvam-connect-steps { width: 100%; max-width: 46rem; padding: 0.9rem 1rem; border: 1px solid #fecaca; background: #fff7f7; border-radius: 10px; }
+.sarvam-connect-steps ol { margin: 0 0 0.6rem; padding-left: 1.2rem; font-size: 0.9rem; line-height: 1.6; }
+.sarvam-connect-steps .field { width: 100%; }
