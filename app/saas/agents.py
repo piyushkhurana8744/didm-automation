@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..db import utcnow
 from .auth import OrgContext, audit, get_db, org_access, scoped_get
+from ..opening import EXACT_OPENINGS, PLACEHOLDER, exact_opening
 from .models import (
     Agent, AgentAssignment, AgentValidationRun, AgentVersion, AgentVersionKnowledgeItem,
     BrowserSessionToken, EvaluationJob, EvaluationUsage,
@@ -511,6 +512,10 @@ class SarvamScriptIn(BaseModel):
 
 class SarvamCompleteIn(BaseModel):
     url: str = Field(min_length=1, max_length=4000)
+
+
+class ExactOpeningIn(BaseModel):
+    text: str = Field(default="", max_length=600)
 
 
 class ScriptAccessIn(BaseModel):
@@ -1051,6 +1056,35 @@ def build_agents_router() -> APIRouter:
         return {"app_version": app_version,
                 "variables_added": [x["name"] for x in schema] if not base.variable_schema else []}
 
+    def store_opening(db, request, ctx, a: Agent, body: ExactOpeningIn, assigned: bool) -> dict:
+        """The first line DIDM sends with every call of this agent, word for word. Empty: Sarvam's own opening."""
+        line = " ".join(body.text.split())
+        pub = db.get(AgentVersion, a.published_version_id) if a.published_version_id else None
+        known = {v.get("name") for v in (pub.variable_schema if pub else None) or [] if isinstance(v, dict)} | {"lead_name"}
+        unknown = sorted(set(PLACEHOLDER.findall(line)) - known)
+        if unknown or "{" in PLACEHOLDER.sub("", line) or "}" in PLACEHOLDER.sub("", line):
+            raise HTTPException(status_code=422, detail=(f"This agent has no value called {', '.join(unknown)}. " if unknown else
+                                                         "Check the curly brackets. ")
+                                + "You can use: " + ", ".join("{{%s}}" % x for x in sorted(known)) + ".")
+        settings = locked_settings(db, ctx.org)
+        lines = {k: v for k, v in (settings.get(EXACT_OPENINGS) or {}).items() if k != a.id}
+        settings[EXACT_OPENINGS] = {**lines, a.id: line} if line else lines
+        ctx.org.settings = settings
+        audit(db, request, "agent.exact_opening_changed", actor=ctx.user, organization_id=ctx.org.id,
+              target_type="agent", target_id=a.id, details={"text": line, "as_assigned_user": assigned})
+        db.commit()
+        return {"exact_opening": line}
+
+    @r.put("/agents/{agent_id}/sarvam-script/opening")
+    def put_exact_opening(agent_id: str, body: ExactOpeningIn, request: Request,
+                          ctx: OrgContext = Depends(org_access("agents.manage")), db: Session = Depends(get_db)):
+        return store_opening(db, request, ctx, script_agent(db, ctx, agent_id), body, assigned=False)
+
+    @r.put("/my/agents/{agent_id}/sarvam-script/opening")
+    def put_my_exact_opening(agent_id: str, body: ExactOpeningIn, request: Request,
+                             ctx: OrgContext = Depends(org_access("training.self")), db: Session = Depends(get_db)):
+        return store_opening(db, request, ctx, assigned_script_agent(db, ctx, agent_id), body, assigned=True)
+
     @r.get("/agents/{agent_id}/sarvam-script")
     def get_sarvam_script(agent_id: str, request: Request, ctx: OrgContext = Depends(org_access("agents.manage")),
                           db: Session = Depends(get_db)):
@@ -1163,7 +1197,8 @@ def build_agents_router() -> APIRouter:
                   "open_assignments": db.scalar(select(func.count(AgentAssignment.id)).where(
                       AgentAssignment.agent_id == a.id, *_open(AgentAssignment, utcnow()))) or 0}
         return {**agent_out(a, pub, draft_of(db, a)), "counts": counts,
-                "provider_app_id_locked": pub is not None, "script_shared": script_shared(ctx.org, a.id)}
+                "provider_app_id_locked": pub is not None, "script_shared": script_shared(ctx.org, a.id),
+                "exact_opening": exact_opening(ctx.org, a.id)}
 
     @r.patch("/agents/{agent_id}")
     def update_agent(agent_id: str, body: AgentPatch, request: Request,
@@ -1708,7 +1743,8 @@ def build_agents_router() -> APIRouter:
         ents = entitlements(db, ctx.org.id, ctx.user.id, agent_id)
         if not ents:
             raise HTTPException(status_code=404, detail="Not found.")
-        return {**my_agent_out(db, ents[0], with_scenarios=True), "script_editable": script_shared(ctx.org, agent_id)}
+        return {**my_agent_out(db, ents[0], with_scenarios=True), "script_editable": script_shared(ctx.org, agent_id),
+                "exact_opening": exact_opening(ctx.org, agent_id) if script_shared(ctx.org, agent_id) else ""}
 
     def my_training_profile(db: Session, ctx: OrgContext, agent_id: str, create: bool = False):
         # The entitlement is deliberately checked on every operation. A saved profile does not preserve

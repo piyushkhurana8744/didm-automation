@@ -14,6 +14,7 @@ from .db import (Alert, Batch, CallAttempt, SessionLocal, Setting, WhatsAppClaim
                  utcnow)
 from .leads import BLOCK_OUTCOMES, Lead, digits_only, pick_next, to_e164
 from .integrations import CallTarget
+from .opening import call_opening
 
 log = logging.getLogger("didm")
 
@@ -301,12 +302,15 @@ class Automation:
         else:
             target = (CallTarget(batch.provider_app_id, batch.provider_app_version, batch.connection_id,
                                  batch.agent_phone) if batch.provider_app_id else None)
+            line = call_opening(session, batch.agent_id, variables)
+            first_line = {"opening": line} if line else {}
+            session.commit()
             from .worker_runtime import before_external
             before_external()
             try:
                 def place(v):
-                    return (self.sarvam.start_call(phone, v, metadata, target=target) if target
-                            else self.sarvam.start_call(phone, v, metadata))
+                    return (self.sarvam.start_call(phone, v, metadata, target=target, **first_line) if target
+                            else self.sarvam.start_call(phone, v, metadata, **first_line))
                 result = place(variables)
                 # Sarvam rejects the whole call (HTTP 422, nothing dialled) when a variable is not
                 # declared by the agent, and names it. Drop it (or move the note to lead_note) and retry.
@@ -317,7 +321,12 @@ class Automation:
                         break
                     repaired = repair_variables(variables, undeclared_variables(result.get("error")), tried)
                     if repaired is None:
-                        break
+                        if not first_line:
+                            break
+                        first_line = {}  # not a variable problem: call with the agent's own opening
+                        log.warning("call %s: Sarvam refused the exact opening line", call.id)
+                        result = place(variables)
+                        continue
                     variables, moved = repaired
                     if moved:
                         tried.add(moved)

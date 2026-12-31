@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal, utcnow
 from ..integrations import CallTarget
+from ..opening import call_opening, speakable_name
 from .agents import allowed_scenarios, entitlements, variables_problems
 from .models import (OPEN_SESSION_STATUSES, BrowserSessionToken, Membership, Organization, TrainingOrgLimits,
                      TraineeAgentTrainingProfile, TrainingSession, TrainingSessionEvent, TrainingUsageAdjustment, TrainingUsageEvent,
@@ -356,7 +357,11 @@ class TrainingEngine:
         # Sarvam rejects undeclared agent variables. Inject runtime identity only when this
         # particular published agent version declares the matching variable locally as well. Old
         # DIDM registrations predate local schemas and use the established `lead_name` contract.
-        user_name = (lead_name or "").strip() or (user.name or "").strip() or user.email.split("@", 1)[0]
+        if channel == "phone" and (lead_name or "").strip() and not speakable_name(lead_name):
+            raise TrainingError(422, "name_needed", "Write the person's name, not an email address or a number: the agent "
+                                                    "reads it aloud at the start of the call.")
+        # An account whose name is an email address must not be greeted with the whole address.
+        user_name = (lead_name or "").strip() or speakable_name(user.name) or user.email.split("@", 1)[0]
         org_training = (org.settings or {}).get("training") or {}
         configured_name_variable = str(org_training.get("sarvam_name_variable") or "").strip()
         # Per agent (owner-set or learned from Sarvam), else org-wide, else detail_note.
@@ -561,6 +566,8 @@ class TrainingEngine:
                         "sig": webhook_signature(s.training_webhook_secret, sess.id, sess.organization_id)}
             url = f"{s.public_base_url}/webhooks/sarvam-training/{s.training_webhook_secret}"
             variables = dict(sess.resolved_variables or {})
+            line = call_opening(db, sess.agent_id, variables)
+            first_line = {"opening": line} if line else {}
             # The preparing claim is already durable; release the read transaction before TCP I/O.
             db.commit()
             from ..db_runtime import check_traffic
@@ -569,7 +576,7 @@ class TrainingEngine:
                 from ..worker_runtime import before_external
                 before_external()
                 res = self.sarvam.start_call(phone, variables, metadata,
-                                             target=target, webhook_url=url)
+                                             target=target, webhook_url=url, **first_line)
                 # Sarvam rejects the whole call when a variable is not declared by the agent, and names
                 # the offenders. Fix the variables (context -> next candidate name, others dropped) and
                 # try again; a 422 means no call was placed, so the retry cannot double-dial.
@@ -580,14 +587,19 @@ class TrainingEngine:
                         break
                     repaired = repair_variables(variables, undeclared_variables(res.get("error")), tried)
                     if repaired is None:
-                        break
+                        if not first_line:
+                            break
+                        first_line = {}  # not a variable problem: call with the agent's own opening
+                        slog("training.opening_refused", session=sess.id)
+                        res = self.sarvam.start_call(phone, variables, metadata, target=target, webhook_url=url)
+                        continue
                     variables, new_context = repaired
                     if new_context:
                         tried.add(new_context)
                         learned = new_context
                     slog("training.variables_repaired", session=sess.id, context=new_context)
                     res = self.sarvam.start_call(phone, variables, metadata,
-                                                 target=target, webhook_url=url)
+                                                 target=target, webhook_url=url, **first_line)
                 if res.get("ok") and learned:
                     org = db.get(Organization, sess.organization_id)
                     if org is not None:

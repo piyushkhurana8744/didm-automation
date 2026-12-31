@@ -705,6 +705,21 @@ def test_dial_retries_without_variables_the_agent_does_not_declare(env):
     assert final["lead_name"] == "Riya" and final["course_name"] == "LMS"
 
 
+def test_dial_sends_the_exact_first_line_and_still_calls_when_sarvam_refuses_it(env, monkeypatch):
+    client, auto, sheet, sarvam, *_ = env([row("Riya", "9810512345", course="LMS")])
+    monkeypatch.setattr("app.service.call_opening", lambda session, agent_id, v: f"Hello {v['lead_name']}")
+    seen = []
+
+    def refuses(phone, variables, metadata, opening=None):
+        seen.append(opening)
+        return ({"ok": False, "status_code": 422, "attempt_id": None, "error": "app_overrides refused"} if opening
+                else {"ok": True, "status_code": 200, "attempt_id": "att-1", "error": None})
+
+    sarvam.start_call = refuses
+    assert client.post("/admin/dial", json={"count": 1}, headers=H).json()["dialled_now"] == 1
+    assert seen == ["Hello Riya", None]
+
+
 def test_excel_headers_aliases_and_extra_columns():
     from app.excel_leads import _validate_rows, detected_columns
     leads, rejected = _validate_rows([

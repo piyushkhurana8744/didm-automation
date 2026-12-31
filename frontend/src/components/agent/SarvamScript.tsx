@@ -29,7 +29,7 @@ interface Script {
  * assigned: the page of a person who has the agent assigned (own API, no access switch).
  */
 export function SarvamScript({ orgId, agent, assigned = false, shared = false, canConnect = true, onChanged }: {
-  orgId: string; agent: { id: string; name: string }; assigned?: boolean; shared?: boolean; canConnect?: boolean;
+  orgId: string; agent: { id: string; name: string; exact_opening: string }; assigned?: boolean; shared?: boolean; canConnect?: boolean;
   onChanged: (message?: string) => void;
 }) {
   const base = orgPath(orgId, `${assigned ? '/my' : ''}/agents/${seg(agent.id)}/sarvam-script`);
@@ -39,11 +39,12 @@ export function SarvamScript({ orgId, agent, assigned = false, shared = false, c
   const [states, setStates] = useState<ScriptState[]>([]);
   const [globalPrompt, setGlobalPrompt] = useState<string | null>(null);
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | 'share' | null>(null);
+  const [busy, setBusy] = useState<'load' | 'save' | 'commit' | 'share' | 'exact' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmCommit, setConfirmCommit] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [exact, setExact] = useState(agent.exact_opening);
 
   function fill(s: Script, from?: Backup) {
     const src = from ?? s;
@@ -76,6 +77,16 @@ export function SarvamScript({ orgId, agent, assigned = false, shared = false, c
       if (!s.warning) setNotice(s.changed
         ? 'Saved in the Sarvam draft. Calls still use the old version until you press "Commit & publish".'
         : 'Nothing changed.');
+    } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
+  }
+
+  async function saveExact() {
+    setBusy('exact'); setError(null); setNotice(null);
+    try {
+      const out = await api.put<{ exact_opening: string }>(`${base}/opening`, { text: exact });
+      setExact(out.exact_opening);
+      const message = out.exact_opening ? 'Exact first line saved. The next call starts with it; no commit is needed.' : 'Exact first line removed. Calls use the Sarvam opening line again.';
+      setNotice(message); onChanged(message);
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
   }
 
@@ -121,6 +132,15 @@ export function SarvamScript({ orgId, agent, assigned = false, shared = false, c
       <FormError message={error} />
       <FormSuccess message={notice} />
       {warning && <div className="alert alert-warn" role="alert">{warning}</div>}
+
+      <h3>Exact first line</h3>
+      <TextAreaField label="Say exactly this at the start of every call" rows={2} maxLength={600} value={exact} disabled={busy === 'exact'}
+        placeholder="Hello {{lead_name}}, मैं {{agent_name}} बात कर रही हूँ Delhi Institute of Digital Marketing से। क्या अभी बात करने का सही time है?"
+        hint="Sent as written, without Sarvam's translation, and used instead of the opening line below. Works from the next call: no Sarvam login or commit. Leave it empty to use the Sarvam opening line."
+        onChange={(e) => setExact(e.target.value)} />
+      <div className="form-actions">
+        <Button busy={busy === 'exact'} disabled={busy !== null || exact.trim() === agent.exact_opening} onClick={() => void saveExact()}>Save first line</Button>
+      </div>
       {notConnected && <>
         <p className="field-hint">{canConnect ? 'Sarvam login lasts 24 hours, then connect again.' : 'Ask an owner or admin to press Connect Sarvam today (the login lasts 24 hours), then load the script again. Calls keep working meanwhile.'}</p>
         {canConnect && <SarvamConnect orgId={orgId} onConnected={() => void load()} />}
@@ -142,13 +162,14 @@ export function SarvamScript({ orgId, agent, assigned = false, shared = false, c
         </p>
 
         <h3>1. Opening line</h3>
-        <p className="field-hint">The first thing said on every call. The instructions below cannot change it. When you save it, Sarvam makes the version for each language from this text.</p>
+        {agent.exact_opening && <div className="alert alert-warn">Phone calls use the exact first line above, not this one.</div>}
+        <p className="field-hint">Write this in English. Sarvam translates it when you save, and each call speaks the translation for its language, not this exact text. The instructions below cannot change it.</p>
         {script.intro !== null ? (
           <TextAreaField label="Opening line" rows={3} maxLength={2000} value={intro}
             onChange={(e) => { setIntro(e.target.value); setDirty(true); }} />
         ) : <p className="muted">This agent has no opening line set at Sarvam.</p>}
-        {Object.keys(script.intro_spoken).length > 0 && <details>
-          <summary>What Sarvam says in each language (saved version)</summary>
+        {Object.keys(script.intro_spoken).length > 0 && <details open>
+          <summary>What callers actually hear in each language (saved draft)</summary>
           <dl className="dl">{Object.entries(script.intro_spoken).map(([lang, text]) => <div key={lang}><dt>{lang}</dt><dd>{text}</dd></div>)}</dl>
         </details>}
 

@@ -30,12 +30,12 @@ class FakeSarvam:
         self.n = 0
         self.lock = threading.Lock()
 
-    def start_call(self, phone, variables, metadata, target=None, webhook_url=None):
+    def start_call(self, phone, variables, metadata, target=None, webhook_url=None, opening=None):
         with self.lock:
             self.n += 1
             n = self.n
         self.calls.append({"phone": phone, "variables": variables, "metadata": metadata, "target": target,
-                           "webhook_url": webhook_url})
+                           "webhook_url": webhook_url, "opening": opening})
         if self.fail:
             return {"ok": False, "status_code": self.fail, "attempt_id": None, "error": "nope"}
         attempt = f"att-{n}"
@@ -164,7 +164,7 @@ def test_org_admin_selects_exact_sarvam_name_variable(tw):
     assert a.owner.get(f"{a.base}/training/sarvam-name-variable").json() == {"name": "contact_name"}
     response = start(a, a.t1)
     assert response.status_code == 201, response.text
-    assert tw.eng.sarvam.calls[-1]["variables"]["contact_name"] == "t1@alpha.in"
+    assert tw.eng.sarvam.calls[-1]["variables"]["contact_name"] == "t1"  # the account's name is an email
     assert put(a.t1, "hacked").status_code == 403
     assert put(a.owner, "Bad Name").status_code == 422
 
@@ -649,3 +649,39 @@ def test_long_instructions_fit_a_declared_context_variable(tw):
     assert response.status_code == 201, response.text
     variables = tw.eng.sarvam.calls[-1]["variables"]
     assert len(variables["lead_note"]) > 5000 and variables["agent_name"] == "Sarika" and variables["lead_name"]
+
+
+# ---------- exact first line ----------
+def test_exact_first_line_is_spoken_as_written():
+    from app.opening import render_opening
+    line = "Hello {{lead_name}}, मैं {{agent_name}} बात कर रही हूँ।"
+    assert render_opening(line, {"lead_name": "Riya"}, {"agent_name": "Sarika"}) == "Hello Riya, मैं Sarika बात कर रही हूँ।"
+    for bad in ("didm@didm.in", "9810512345", "", None):  # never read an email or a number aloud as a name
+        assert render_opening(line, {"lead_name": bad, "agent_name": "Sarika"}) == "Hello, मैं Sarika बात कर रही हूँ।"
+    assert render_opening(line, {"lead_name": "Riya"}) is None  # no agent name: the agent's own opening is used
+
+
+def test_exact_first_line_goes_with_the_call(tw):
+    a = tw.a
+    path = f"{a.base}/agents/{a.agent}/sarvam-script/opening"
+    put = lambda who, url, text: who.c.put(url, json={"text": text}, headers={"X-CSRF-Token": who.c.cookies.get("didm_csrf")})
+    assert put(a.t1, path, "x").status_code == 403
+    assert put(a.t1, path.replace("/agents/", "/my/agents/"), "x").status_code == 403  # not opened to assigned people
+    assert put(a.owner, path, "Hi {{nope}}").status_code == 422 and put(a.owner, path, "Hi {{lead_name}").status_code == 422
+    assert put(a.owner, path, " Hello {{lead_name}},  bolo ").json() == {"exact_opening": "Hello {{lead_name}}, bolo"}
+    assert a.owner.get(f"{a.base}/agents/{a.agent}").json()["exact_opening"] == "Hello {{lead_name}}, bolo"
+
+    assert start(a, a.t1, lead_name="t1@alpha.in").headers["X-Error-Code"] == "name_needed"
+    original, tries = tw.eng.sarvam.start_call, []
+
+    def refuses(phone, variables, metadata, target=None, webhook_url=None, opening=None):
+        tries.append(opening)
+        if opening:
+            return {"ok": False, "status_code": 422, "attempt_id": None, "error": "app_overrides not allowed"}
+        return original(phone, variables, metadata, target=target, webhook_url=webhook_url)
+    tw.eng.sarvam.start_call = refuses
+    first = start(a, a.t1, lead_name="Riya")
+    assert first.status_code == 201 and tries == ["Hello Riya, bolo", None]  # still calls when Sarvam refuses the line
+    tw.eng.sarvam.start_call = original
+    assert start(a, a.t2, lead_name="Asha").status_code == 201
+    assert tw.eng.sarvam.calls[-1]["opening"] == "Hello Asha, bolo"

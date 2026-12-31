@@ -114,11 +114,12 @@ class Sarvam:
         self.client = client or httpx.Client(timeout=30)
 
     def start_call(self, phone_e164: str, variables: dict, metadata: dict,
-                   target: CallTarget | None = None, webhook_url: str | None = None) -> dict:
+                   target: CallTarget | None = None, webhook_url: str | None = None,
+                   opening: str | None = None) -> dict:
         """Starts one outbound call. Returns {"ok", "status_code", "attempt_id", "error"}.
 
         Without target and webhook_url it sends exactly what it always did: the settings' agent, and
-        results to /webhooks/sarvam/{WEBHOOK_SECRET}.
+        results to /webhooks/sarvam/{WEBHOOK_SECRET}. opening replaces the agent's own first line on this call.
         """
         s = self.s
         t = target or CallTarget.from_settings(s)
@@ -135,6 +136,8 @@ class Sarvam:
             "webhook_config": {"url": webhook_url or f"{s.public_base_url}/webhooks/sarvam/{s.webhook_secret}",
                                "metadata": metadata},
         }
+        if opening:
+            body["app_config"]["app_overrides"] = {"initial_bot_message": opening}
         api_key = (s.sarvam_api_key or "").strip()
         if len(api_key) >= 2 and ((api_key.startswith('"') and api_key.endswith('"')) or
                                   (api_key.startswith("'") and api_key.endswith("'"))):

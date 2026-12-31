@@ -75,24 +75,27 @@ function parseExtraParams(input: string): Record<string, string> {
 }
 
 /** Scenario picker, honest channel states and the "Start phone practice" button for one assigned agent. */
+/** The agent reads the name aloud, so an email address is never filled in as one. */
+const spoken = (name?: string | null) => (name && !name.includes('@') ? name : '');
+
 export function StartPractice({ orgId, agent }: { orgId: string; agent: MyAgentDetail }) {
   const router = useRouter();
   const { me } = useSession();
   const availability = useLoad(() => api.get<TrainingAvailability>(orgPath(orgId, '/training/availability')), orgId);
   const [scenarioId, setScenarioId] = useState(agent.scenarios[0]?.id ?? '');
-  const [leadName, setLeadName] = useState(me?.user?.name || '');
+  const [leadName, setLeadName] = useState(spoken(me?.user?.name));
   const [extraParams, setExtraParams] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   useEffect(() => {
     try {
-      const savedLead = localStorage.getItem(`didm_lead_name_${agent.id}`) || localStorage.getItem('didm_lead_name');
+      const savedLead = spoken(localStorage.getItem(`didm_lead_name_${agent.id}`)) || spoken(localStorage.getItem('didm_lead_name'));
       const savedExtra = localStorage.getItem(`didm_extra_params_${agent.id}`);
       if (savedLead) setLeadName(savedLead);
-      else if (me?.user?.name) setLeadName(me.user.name);
+      else setLeadName(spoken(me?.user?.name));
       if (savedExtra) setExtraParams(savedExtra);
     } catch {
-      if (me?.user?.name) setLeadName(me.user.name);
+      setLeadName(spoken(me?.user?.name));
     }
   }, [agent.id, me?.user?.name]);
 
@@ -115,7 +118,7 @@ export function StartPractice({ orgId, agent }: { orgId: string; agent: MyAgentD
   }
 
   function resetToProfile() {
-    const profileName = me?.user?.name || '';
+    const profileName = spoken(me?.user?.name);
     setLeadName(profileName);
     setExtraParams('');
     try {
@@ -151,6 +154,10 @@ export function StartPractice({ orgId, agent }: { orgId: string; agent: MyAgentD
   async function onStart(e: FormEvent) {
     e.preventDefault();
     if (busy || !canStart) return;
+    if (!spoken(leadName).trim()) {
+      setError({ message: 'Write the name the agent should say, not an email address.', code: 'name_needed' });
+      return;
+    }
     saveDefaults();
     setError(null);
     setBusy(true);

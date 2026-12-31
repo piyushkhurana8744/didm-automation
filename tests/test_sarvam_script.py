@@ -366,3 +366,19 @@ def test_assigned_people_edit_and_publish_only_while_the_owner_allows_it(world, 
     assert a.owner.put(admin + "/access", {"assigned_can_edit": True}).status_code == 200
     assert a.owner.post(f"{a.base}/assignments/{given}/revoke").status_code == 200
     assert a.trainee.post(mine + "/commit", {}).status_code == 404
+
+
+def test_a_translation_left_behind_by_a_new_opening_line_is_reported():
+    class Stale(FakeSarvam):
+        def configure_agent(self, **kw):
+            said = copy.deepcopy(self.draft["intro_message_config"]["multilingual_audio"])
+            out = super().configure_agent(**kw)
+            self.draft["intro_message_config"]["multilingual_audio"] = said
+            return out
+
+    _, after, warning = save(FakeSarvam(), intro="Good morning")
+    assert warning is None and after["intro_spoken"] == {"Hindi": "hi:Good morning"}
+    _, after, warning = save(Stale(), intro="Good morning")
+    assert after["intro"] == "Good morning" and "Hindi" in warning and "old line" in warning
+    # Editing only the instructions leaves the translation alone, which is right.
+    assert save(Stale(), states=[{"name": "start", "instructions": "Ask first."}])[2] is None

@@ -357,7 +357,13 @@ def save_script(org, secret: str, mcp_url: str, app_id: str, intro: str | None =
     if global_prompt is not None and before["global_prompt"] is not None and not _same(after["global_prompt"], global_prompt):
         wrong.append("global prompt")
     if not wrong:
-        return before, after, None
+        # Calls speak the translation, not this text: one that did not change would still say the old greeting.
+        old = [lang for lang, said in after["intro_spoken"].items()
+               if after["intro"] != before["intro"] and before["intro_spoken"].get(lang) == said
+               and not _same(said, after["intro"])]
+        return before, after, (f"The opening line was saved, but Sarvam did not change what it says in: {', '.join(old)}. "
+                               "Calls in these languages would still say the old line. Check the spoken text under "
+                               "the opening line before you commit.") if old else None
     return before, after, (f"Sarvam did not store this as you wrote it: {', '.join(wrong)}. Check the text below before "
                            "committing. " + " ".join(notes)).strip()[:1500]
 

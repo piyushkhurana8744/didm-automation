@@ -278,4 +278,7 @@ def test_sarvam_default_request_unchanged_and_target_override(tmp_path):
     assert body["app_config"]["connection_config"] == {"connection_id": "c2", "agent_phone_number": "+911111111111"}
     assert body["webhook_config"] == {"url": "https://automation.example.in/webhooks/training/x",
                                       "metadata": {"session_id": "s1"}}
+    assert "app_overrides" not in body["app_config"]
+    Sarvam(s).start_call("+919810512345", {}, {}, opening="Hello Riya")
+    assert json.loads(route.calls[2].request.content)["app_config"]["app_overrides"] == {"initial_bot_message": "Hello Riya"}
     assert CallTarget.from_settings(s) == CallTarget("a", 7, "c", "+917965853567")
