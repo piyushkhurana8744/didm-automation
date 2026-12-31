@@ -70,3 +70,37 @@ def test_hosted_redirect_rejected_falls_back_to_loopback_and_pasted_address_conn
     code, got_state = sarvam_mcp.code_from_pasted(f"{sarvam_mcp.LOOPBACK_REDIRECT}?code=abc&state={state}")
     sarvam_mcp.callback(org, SECRET, code, got_state, client)
     assert connection_status(org, SECRET)["connected"] is True
+
+
+def test_pressing_connect_twice_keeps_the_first_login_usable():
+    from urllib.parse import parse_qs, urlparse
+    import pytest
+    from app.saas import sarvam_mcp
+    org = SimpleNamespace(settings={})
+    sent = []
+
+    def handler(req):
+        if "oauth-protected-resource" in req.url.path:
+            return httpx.Response(200, json={"authorization_servers": ["https://login.test"]})
+        if "oauth-authorization-server" in req.url.path:
+            return httpx.Response(200, json={"authorization_endpoint": "https://login.test/authorize",
+                "token_endpoint": "https://login.test/token", "registration_endpoint": "https://login.test/register"})
+        if req.url.path == "/register":
+            return httpx.Response(201, json={"client_id": "cid"})
+        sent.append(parse_qs(req.content.decode()))
+        return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    states = []
+    for _ in range(2):
+        url = sarvam_mcp.begin(org, SECRET, "https://mcp.test/v", sarvam_mcp.LOOPBACK_REDIRECT, client)
+        states.append(parse_qs(urlparse(url).query)["state"][0])
+    first = sarvam_mcp._load(org, SECRET)["pending"][0]
+    callback(org, SECRET, "code", states[0], client)
+    assert sent[0]["code_verifier"] == [first["verifier"]]
+    assert connection_status(org, SECRET)["connected"] is True
+    with pytest.raises(sarvam_mcp.SarvamMCPError):  # a finished login cannot be replayed
+        callback(org, SECRET, "code", states[0], client)
+    # Starting another login does not drop the working connection.
+    sarvam_mcp.begin(org, SECRET, "https://mcp.test/v", sarvam_mcp.LOOPBACK_REDIRECT, client)
+    assert connection_status(org, SECRET)["connected"] is True

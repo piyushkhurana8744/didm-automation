@@ -78,6 +78,22 @@ def _metadata(client: httpx.Client, mcp_url: str) -> tuple[dict, dict]:
     return resource, auth
 
 
+LOGIN_SECONDS = 600
+MAX_OPEN_LOGINS = 5
+
+
+def _open_logins(data: dict) -> list[dict]:
+    """Unfinished logins that have not expired, oldest first (older rows stored a single dict)."""
+    pending = data.get("pending") or []
+    pending = [pending] if isinstance(pending, dict) else pending
+    return [p for p in pending if time.time() - int(p.get("created_at") or 0) <= LOGIN_SECONDS]
+
+
+def _login_for(data: dict, state: str) -> dict | None:
+    return next((p for p in _open_logins(data)
+                 if state and secrets.compare_digest(state.encode(), str(p.get("state") or "").encode())), None)
+
+
 def begin(org, secret: str, mcp_url: str, redirect_uri: str, client: httpx.Client | None = None) -> str:
     http = client or httpx.Client(timeout=20)
     resource, auth = _metadata(http, mcp_url)
@@ -98,8 +114,12 @@ def begin(org, secret: str, mcp_url: str, redirect_uri: str, client: httpx.Clien
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     scope = " ".join(resource.get("scopes_supported") or auth.get("scopes_supported") or [])
     pending = {"state": state, "verifier": verifier, "redirect_uri": redirect_uri,
-               "token_endpoint": auth.get("token_endpoint"), "created_at": int(time.time())}
-    _save(org, secret, {"client": client_info, "pending": pending})
+               "token_endpoint": auth.get("token_endpoint"), "created_at": int(time.time()),
+               "client": client_info}
+    # Keep the last few unfinished logins: pressing Connect again must not void a tab that is already open.
+    # A connection that still works is kept too, until the new login replaces it.
+    _save(org, secret, {**existing, "client": client_info,
+                        "pending": (_open_logins(existing) + [pending])[-MAX_OPEN_LOGINS:]})
     query = {"response_type": "code", "client_id": client_info["client_id"], "redirect_uri": redirect_uri,
              "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
              "resource": mcp_url}
@@ -140,11 +160,11 @@ def code_from_pasted(value: str) -> tuple[str, str]:
 
 def callback(org, secret: str, code: str, state: str, client: httpx.Client | None = None) -> None:
     data = _load(org, secret)
-    pending, client_info = data.get("pending") or {}, data.get("client") or {}
-    if not state or not secrets.compare_digest(state, str(pending.get("state") or "")):
-        raise SarvamMCPError("Sarvam OAuth state is invalid or expired.")
-    if time.time() - int(pending.get("created_at") or 0) > 600:
-        raise SarvamMCPError("Sarvam OAuth login expired. Start it again.")
+    pending = _login_for(data, state)
+    if pending is None:
+        raise SarvamMCPError("This Sarvam login state is too old or was already used. Press Connect Sarvam, open the "
+                             "login from the new link, and paste the address of that new tab within 10 minutes.")
+    client_info = pending.get("client") or data.get("client") or {}
     body = {"grant_type": "authorization_code", "code": code, "redirect_uri": pending["redirect_uri"],
             "client_id": client_info["client_id"], "code_verifier": pending["verifier"]}
     if client_info.get("client_secret"):
@@ -157,8 +177,7 @@ def callback(org, secret: str, code: str, state: str, client: httpx.Client | Non
 def org_for_state(orgs, secret: str, state: str):
     for org in orgs:
         try:
-            pending = _load(org, secret).get("pending") or {}
-            if state and secrets.compare_digest(state, str(pending.get("state") or "")):
+            if _login_for(_load(org, secret), state):
                 return org
         except SarvamMCPError:
             continue
