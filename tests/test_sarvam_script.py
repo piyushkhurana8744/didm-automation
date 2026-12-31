@@ -52,6 +52,8 @@ class FakeSarvam:
             return httpx.Response(202)
         if method == "tools/list":
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}})
+        if method == "resources/read":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"text": "guide"}]}})
         name, args = body["params"]["name"], body["params"]["arguments"]
         self.calls.append((name, args))
         if name == "agents" and args["operation"] == "get":
@@ -224,3 +226,16 @@ def test_save_that_sarvam_ignores_is_reported():
     http = httpx.Client(transport=httpx.MockTransport(Ignores()))
     with pytest.raises(sarvam_mcp.SarvamMCPError, match="does not match"):
         sarvam_script.save_script(_org(), SECRET, "https://mcp.test/v", "app-1", http, intro="New line")
+
+
+@pytest.mark.parametrize("states", [["start", "end"], {"start": {"next": ["end"]}}, {}, None])
+def test_summary_that_only_names_the_states_is_not_taken_for_a_script(states):
+    """Seen live: `states` was present without any text, so the page showed neither script nor details."""
+    fake = FakeSarvam({"agent": {"name": "Sarika", "config": {
+        "intro_message_config": {"audio": "Namaste"}, "llm_config": {"agent_config": {"states": states}}}}})
+    http = httpx.Client(transport=httpx.MockTransport(fake))
+    _, script = sarvam_script.read_script(_org(), SECRET, "https://mcp.test/v", "app-1", http)
+    details = json.loads(script["diagnostic"])
+    assert details["answer"] and "configure_agent" in details["tools"] and "sarvam_guide" in details
+    with pytest.raises(sarvam_mcp.SarvamMCPError, match="nothing was committed"):
+        sarvam_script.commit_script(_org(), SECRET, "https://mcp.test/v", "app-1", client=http)

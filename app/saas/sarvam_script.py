@@ -140,7 +140,7 @@ def extract_script(raw) -> dict:
     root_path, config = _unwrap(raw)
     out = {"intro": None, "intro_languages": None, "states": [], "global_prompt": None, "found": {}}
     p, intro = _find(config, "intro_message_config")
-    if p is not None and isinstance(intro, dict):
+    if p is not None and isinstance(intro, dict) and {"audio", "text", "message"} & set(intro):
         audio = intro.get("audio", intro.get("text", intro.get("message")))
         key = "audio" if "audio" in intro else "text" if "text" in intro else "message" if "message" in intro else "audio"
         out["found"]["intro"] = p + [key]
@@ -151,13 +151,15 @@ def extract_script(raw) -> dict:
     agent_path, agent_config = _find(config, "agent_config")
     search_in, base = (agent_config, agent_path) if isinstance(agent_config, dict) else (config, [])
     sp, states = _find(search_in, "states")
-    if sp is not None:
-        out["found"]["states"] = base + sp
+    if sp is not None and isinstance(states, (dict, list)):
         items = states.items() if isinstance(states, dict) else (
             (str(s.get("name") or s.get("id") or i), s) for i, s in enumerate(states) if isinstance(s, dict))
         for name, state in items:
-            if isinstance(state, dict):
+            # A summary may list state names without their text: that is not an editable script.
+            if isinstance(state, dict) and "instructions" in state:
                 out["states"].append({"name": str(name), "instructions": str(state.get("instructions") or "")})
+        if out["states"]:
+            out["found"]["states"] = base + sp
     if isinstance(agent_config, dict):
         for key in GLOBAL_PROMPT_KEYS:
             if isinstance(agent_config.get(key), str):
@@ -166,6 +168,11 @@ def extract_script(raw) -> dict:
                 break
     out["root"] = root_path
     return out
+
+
+def has_instructions(script: dict) -> bool:
+    """The agent's rules were really found (an intro alone may come from a summary)."""
+    return bool({"states", "global_prompt"} & set(script["found"]))
 
 
 def _nest(path, value) -> dict:
@@ -307,7 +314,7 @@ def _get_agent(session: MCPSession, app_id: str):
     """The agent's full config. Falls back to other read-only operations when `get` returns only a summary."""
     answers = session.call_all("agents", {"operation": "get", "id": app_id})
     for raw in answers:
-        if extract_script(raw)["found"]:
+        if has_instructions(extract_script(raw)):
             return raw
     props = _props(session.tools().get("agents"))
     choices = [c for c in (props.get("operation") or {}).get("enum") or [] if isinstance(c, str)]
@@ -319,7 +326,7 @@ def _get_agent(session: MCPSession, app_id: str):
         except SarvamMCPError:
             continue
         for raw in extra:
-            if extract_script(raw)["found"]:
+            if has_instructions(extract_script(raw)):
                 return raw
     return answers[0]
 
@@ -330,7 +337,11 @@ def _shape(value, depth: int = 0):
         return {str(k): _shape(v, depth + 1) for k, v in list(value.items())[:40]} if depth < 6 else "object"
     if isinstance(value, list):
         return [_shape(value[0], depth + 1), f"{len(value)} items"] if value and depth < 6 else f"list({len(value)})"
-    return f"text({len(value)})" if isinstance(value, str) else type(value).__name__
+    if isinstance(value, str):
+        # Not JSON (YAML, Markdown...): the field names at the start of its lines still tell the format.
+        names = re.findall(r"(?m)^[ \t]*(?:- )?[\"*]*([a-z][a-z0-9_]{1,40})[\"*]*[ \t]*[:=]", value) if len(value) > 200 else []
+        return f"text({len(value)})" + (f" fields: {', '.join(dict.fromkeys(names[:80]))}" if names else "")
+    return type(value).__name__
 
 
 def _diagnostic(session: MCPSession, raw) -> str:
@@ -341,7 +352,15 @@ def _diagnostic(session: MCPSession, raw) -> str:
         info["tools"][name] = None if tool is None else {
             "description": str(tool.get("description") or "")[:3000],
             "arguments": tool.get("inputSchema") or tool.get("input_schema")}
-    return json.dumps(info, ensure_ascii=False, indent=1)[:20_000]
+    try:
+        guide, _ = _rpc(session.http, session.url, session.token, "resources/read",
+                        {"uri": "sarvam://playbooks/agents"}, session._next(), session.sid, session.protocol)
+        info["sarvam_guide"] = "\n".join(str(x.get("text") or "") for x in guide.get("contents") or [])[:15_000]
+    except (SarvamMCPError, httpx.HTTPError, ValueError) as exc:
+        info["sarvam_guide"] = f"not available: {exc}"
+    # Each part is capped on its own, so a long tool schema cannot push the guide out.
+    info["tools"] = {k: json.dumps(v, ensure_ascii=False)[:12_000] for k, v in info["tools"].items()}
+    return json.dumps(info, ensure_ascii=False, indent=1)
 
 
 def _latest_version(raw, app_id: str) -> int | None:
@@ -359,7 +378,7 @@ def read_script(org, secret: str, mcp_url: str, app_id: str, client=None) -> tup
     session = MCPSession(org, secret, mcp_url, client)
     raw = _get_agent(session, app_id)
     script = {**extract_script(raw), "latest_version": _latest_version(raw, app_id)}
-    if not script["found"]:
+    if not has_instructions(script):
         script["diagnostic"] = _diagnostic(session, raw)
     return raw, script
 
@@ -388,7 +407,7 @@ def save_script(org, secret: str, mcp_url: str, app_id: str, client=None, **chan
 def commit_script(org, secret: str, mcp_url: str, app_id: str, message: str = "", client=None) -> int:
     session = MCPSession(org, secret, mcp_url, client)
     raw = _get_agent(session, app_id)
-    if not extract_script(raw)["found"]:
+    if not has_instructions(extract_script(raw)):
         raise SarvamMCPError("The script could not be read from Sarvam, so nothing was committed.")
     before = _latest_version(raw, app_id)
     version = _version_in(session.call("agents", commit_args(session.tools(), app_id, message)))

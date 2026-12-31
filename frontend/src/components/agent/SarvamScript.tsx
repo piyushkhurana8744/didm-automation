@@ -84,7 +84,7 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
     } catch (e) { setError(errorMessage(e)); setConfirmCommit(false); } finally { setBusy(null); }
   }
 
-  const readable = Boolean(script && (script.intro !== null || script.intro_languages || script.states.length || script.global_prompt !== null));
+  const readable = Boolean(script && (script.states.length || script.global_prompt !== null));
   const notConnected = Boolean(error && /not connected|Connect Sarvam|login expired|Reconnect/i.test(error));
 
   return (
@@ -108,14 +108,14 @@ export function SarvamScript({ orgId, agent, onChanged }: { orgId: string; agent
       </>}
       {busy === 'load' && !script && <Spinner label="Reading the agent from Sarvam" />}
 
-      {script && !readable && <div className="alert alert-warn">
+      {script && !readable && <div className="alert alert-warn"><div>
         <strong>DIDM could not find the script in Sarvam&apos;s answer, so editing and committing are off.</strong>
-        <p>Copy the technical details below and send them to your developer. They contain field names only, not your script.</p>
+        <p>Copy the technical details below and send them to your developer. They contain field names and Sarvam&apos;s own tool guide, not your script.</p>
         {script.diagnostic && <>
           <Button size="sm" variant="secondary" onClick={() => { navigator.clipboard.writeText(script.diagnostic ?? '').then(() => setNotice('Technical details copied.'), () => setError('Copy failed. Select the text below and copy it.')); }}>Copy technical details</Button>
           <details><summary>Show details</summary><pre className="transcript">{script.diagnostic}</pre></details>
         </>}
-      </div>}
+      </div></div>}
       {script && readable && <>
         <p className="sarvam-script-versions">
           {script.latest_version !== null && <span className="badge">Sarvam latest committed: v{script.latest_version}</span>}
