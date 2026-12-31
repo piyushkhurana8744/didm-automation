@@ -223,7 +223,8 @@ def build_campaign_router(automation) -> APIRouter:
         agent = {"id": a.id, "name": a.name, "app_id": a.provider_app_id,
                  "app_version": v.provider_app_version,
                  "connection_id": config.get("connection_id") or automation.s.sarvam_connection_id,
-                 "agent_phone": config.get("agent_phone_number") or automation.s.sarvam_agent_phone}
+                 "agent_phone": config.get("agent_phone_number") or automation.s.sarvam_agent_phone,
+                 "variables": [x["name"] for x in (v.variable_schema or []) if isinstance(x, dict) and x.get("name")]}
         if not agent["connection_id"] or not agent["agent_phone"]:
             raise HTTPException(409, "Selected agent has no phone connection configuration.")
         # Release this request's connection: starting a batch opens its own sessions, and holding

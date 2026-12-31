@@ -18,6 +18,37 @@ from .integrations import CallTarget
 log = logging.getLogger("didm")
 
 
+
+# Excel field -> the variable names different Sarvam agents use for it, in order of preference.
+LEAD_FIELD_ALIASES = {
+    "name": ("lead_name", "student_name", "customer_name", "name"),
+    "course": ("course_name", "course_interest", "course"),
+    "note": ("detail_note", "lead_note"),
+    "source": ("lead_source", "source"),
+    "city": ("lead_city", "city"),
+}
+
+
+def lead_variables(lead, extra: dict, declared: set[str]) -> dict:
+    """agent_variables for one Excel lead.
+
+    declared: the variable names the agent's registered schema lists. With it, every Excel field goes to
+    each name the agent declares (MIDM: course_interest, lead_note, lead_source, lead_city). Without it
+    (older registrations) we keep the established lead_name/course_name/detail_note contract; names the
+    agent does not declare are removed on the 422 retry in _dial.
+    """
+    values = {"name": lead.name, "course": lead.course or "digital marketing course", "note": lead.note or "",
+              "source": getattr(lead, "source", "") or "", "city": getattr(lead, "city", "") or ""}
+    if not declared:
+        return {**extra, "lead_name": lead.name, "course_name": values["course"], "detail_note": values["note"]}
+    out = {k: v for k, v in extra.items() if k in declared}
+    for field, names in LEAD_FIELD_ALIASES.items():
+        for name in names:
+            if name in declared:
+                out[name] = values[field]
+    out["lead_name"] = lead.name  # always sent: agents fall back to a test name when it is missing
+    return out
+
 class Automation:
     def __init__(self, settings: Settings, sheet, sarvam, veblika, mailer, clock=None):
         self.s = settings
@@ -111,6 +142,9 @@ class Automation:
             batch_id = batch.id
             if parallel_calls is not None:
                 set_flag(session, f"batch_parallel_{batch_id}", str(parallel_calls))
+            if agent and agent.get("variables"):
+                # Names this agent declares at Sarvam, so each call fills exactly those (see lead_variables).
+                set_flag(session, f"batch_vars_{batch_id}", ",".join(agent["variables"]))
             if excel_queue:
                 set_flag(session, f"batch_file_{batch_id}", get_flag(session, "excel_filename", "Previously uploaded Excel"))
                 set_flag(session, f"batch_upload_{batch_id}", get_flag(session, "active_excel_upload", ""))
@@ -259,12 +293,8 @@ class Automation:
         # The standard inputs our agents declare, plus any extra Excel columns under their own names
         # (e.g. allocation_date for LMS). Names an agent does not declare are removed on retry below.
         extra = getattr(self.sheet, "extra_variables", lambda _row: {})(lead.row)
-        variables = {
-            **extra,
-            "lead_name": lead.name,
-            "course_name": lead.course or "digital marketing course",
-            "detail_note": lead.note or "",
-        }
+        declared = {x for x in get_flag(session, f"batch_vars_{batch.id}", "").split(",") if x}
+        variables = lead_variables(lead, extra, declared)
         metadata = {"src": "didm-app", "row": str(lead.row), "call_id": str(call.id)}
         if dry_run:
             result = {"ok": True, "status_code": 200, "attempt_id": f"dry-{uuid.uuid4()}", "error": None}

@@ -65,12 +65,15 @@ _CONTEXT_ALIASES = set(CONTEXT_VARIABLE_CANDIDATES) | {"trainee_training_context
 _UNDECLARED_RE = re.compile(r"Agent variables '\{(.*?)\}' not found")
 
 
-def agent_context_variable(org, agent_id: str) -> str:
+def agent_context_variable(org, agent_id: str, schema_names: set | None = None) -> str:
     """The variable that carries personal context for this agent: the per-agent setting (set by an owner
-    or learned from Sarvam), else the organization-wide setting, else detail_note."""
+    or learned from Sarvam), else the one candidate the agent's schema declares, else the
+    organization-wide setting, else detail_note."""
     training = (org.settings or {}).get("training") or {}
     per_agent = training.get("agent_context_variables") or {}
+    declared = [c for c in CONTEXT_VARIABLE_CANDIDATES if c in (schema_names or ())]
     return (str(per_agent.get(agent_id) or "").strip()
+            or (declared[0] if declared else "")
             or str(training.get("sarvam_context_variable") or "").strip()
             or CONTEXT_VARIABLE_CANDIDATES[0])
 
@@ -357,7 +360,7 @@ class TrainingEngine:
         org_training = (org.settings or {}).get("training") or {}
         configured_name_variable = str(org_training.get("sarvam_name_variable") or "").strip()
         # Per agent (owner-set or learned from Sarvam), else org-wide, else detail_note.
-        configured_context_variable = agent_context_variable(org, ent.agent.id)
+        configured_context_variable = agent_context_variable(org, ent.agent.id, schema_names)
         # Context variable names belong to the hosted agent, not to Sarvam globally. Preserve an
         # owner's exact mapping even when the local schema is stale; never invent a replacement.
         runtime_identity = ({configured_name_variable: user_name} if configured_name_variable

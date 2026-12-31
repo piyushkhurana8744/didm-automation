@@ -785,13 +785,22 @@ def build_agents_router() -> APIRouter:
         db.commit()
         return {"name": name}
 
+    def published_schema_names(db, ctx, agent_id) -> set:
+        agent = db.get(Agent, agent_id)
+        if agent is None or agent.organization_id != ctx.org.id or not agent.published_version_id:
+            return set()
+        version = db.get(AgentVersion, agent.published_version_id)
+        return {x.get("name") for x in (version.variable_schema or []) if isinstance(x, dict)} if version else set()
+
     @r.get("/agents/{agent_id}/training/context-variable")
-    def get_agent_context_variable(agent_id: str, ctx: OrgContext = Depends(org_access("org.view"))):
+    def get_agent_context_variable(agent_id: str, ctx: OrgContext = Depends(org_access("org.view")),
+                                   db: Session = Depends(get_db)):
         """The Sarvam variable this agent's personal instructions go to, and whether it was set for this
         agent (owner or learned automatically) or comes from the organization default."""
         from .training import agent_context_variable
         per_agent = ((ctx.org.settings or {}).get("training") or {}).get("agent_context_variables") or {}
-        return {"name": str(per_agent.get(agent_id) or ""), "effective": agent_context_variable(ctx.org, agent_id)}
+        return {"name": str(per_agent.get(agent_id) or ""),
+                "effective": agent_context_variable(ctx.org, agent_id, published_schema_names(db, ctx, agent_id))}
 
     @r.put("/agents/{agent_id}/training/context-variable")
     def put_agent_context_variable(agent_id: str, body: SarvamNameVariableIn, request: Request,
@@ -809,7 +818,7 @@ def build_agents_router() -> APIRouter:
               organization_id=ctx.org.id, target_type="agent", target_id=agent_id,
               details={"name": name or None})
         db.commit()
-        return {"name": name, "effective": agent_context_variable(ctx.org, agent_id)}
+        return {"name": name, "effective": agent_context_variable(ctx.org, agent_id, published_schema_names(db, ctx, agent_id))}
 
     @r.get("/integrations/sarvam/status")
     def sarvam_status(request: Request, ctx: OrgContext = Depends(org_access("agents.manage"))):

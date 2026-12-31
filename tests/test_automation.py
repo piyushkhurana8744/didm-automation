@@ -718,3 +718,29 @@ def test_excel_headers_aliases_and_extra_columns():
     assert lead["vars"] == {"allocation_date": "1 Jan 2027", "validity_date": "31 Dec 2027"}
     assert detected_columns(leads) == {"name": True, "phone": True, "course": True, "note": True,
                                        "extra": ["allocation_date", "validity_date"]}
+
+
+def test_lead_variables_follow_the_agents_declared_names():
+    from app.leads import Lead
+    from app.service import lead_variables
+    lead = Lead(row=2, name="Himanshi", phone="8796703296", course="MIDM", source="Website", city="Delhi",
+                note="Batch weekend")
+    midm = {"lead_name", "course_interest", "lead_source", "lead_city", "lead_note", "agent_name"}
+    assert lead_variables(lead, {"batch_date": "28 Dec", "unknown_col": "x"}, midm) == {
+        "lead_name": "Himanshi", "course_interest": "MIDM", "lead_source": "Website",
+        "lead_city": "Delhi", "lead_note": "Batch weekend"}
+    # Unregistered schema: the established contract, extras passed through (422 retry drops unknowns).
+    assert lead_variables(lead, {"batch_date": "28 Dec"}, set()) == {
+        "batch_date": "28 Dec", "lead_name": "Himanshi", "course_name": "MIDM", "detail_note": "Batch weekend"}
+    # lead_name is always sent, even when the schema forgot to list it.
+    assert lead_variables(lead, {}, {"course_name"})["lead_name"] == "Himanshi"
+
+
+def test_context_variable_follows_schema_when_not_set():
+    from types import SimpleNamespace
+    from app.saas.training import agent_context_variable
+    org = SimpleNamespace(settings={})
+    assert agent_context_variable(org, "a1", {"lead_name", "lead_note"}) == "lead_note"
+    assert agent_context_variable(org, "a1", {"lead_name"}) == "detail_note"
+    org.settings = {"training": {"agent_context_variables": {"a1": "detail_note"}}}
+    assert agent_context_variable(org, "a1", {"lead_note"}) == "detail_note"  # explicit setting wins
